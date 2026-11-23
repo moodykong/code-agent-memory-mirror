@@ -10,7 +10,9 @@ records that already exist, never in a new file or a git record:
   `box note FOLDER TEXT` on the owning machine. `box push` keeps it; `box index` copies the entry into the
   committed index, where `box ls` and `box owners` read it offline.
 - a cloud `session-start` prints, per project, the newest sessions with their notes and the shared
-  folders that have notes (start_block): one listing and one batched manifest read, as `box sessions`.
+  folders that have notes (start_block): one listing and one batched manifest read, as `box sessions`. It
+  gathers them first (gather_notes) and prints them after the memory index, within what is left of its output
+  budget (print_notes; a pointer line says what was left out).
 - a session's `skipped` list (since 0.5.6; `box skip PATH... --reason TEXT`, unsent.py) says which paths it
   left behind on purpose and why; the reason follows the text rules of a note.
 
@@ -452,9 +454,34 @@ def start_block(ctx, store, project, path, runtime, timeout):
     return [scrub(x) for x in lines], status
 
 
-def session_start_notes(ctx, store, matched, runtime, args, log):
-    """Cloud session start: print each project's newest sessions and folder notes. Never fails the session."""
+def budget_lines(lines, room, project):
+    """(lines to print, pointer line or None): the lines in order while they fit in `room` characters, and when
+    some do not, one line that says how many were left out and where to see them."""
+    if sum(len(x) + 1 for x in lines) <= room:
+        return lines, None
+    q = shlex.quote(project)
+
+    def pointer(n):
+        return (
+            "box of %s: %d more line%s not shown here, to keep the session start output short; `agent-mirror box "
+            "sessions --project %s` and `agent-mirror box ls --project %s` list them"
+            % (project, n, "" if n == 1 else "s", q, q)
+        )
+
+    shown, used = [], len(pointer(len(lines))) + 1
+    for line in lines:
+        if used + len(line) + 1 > room:
+            break
+        shown.append(line)
+        used += len(line) + 1
+    return shown, pointer(len(lines) - len(shown))
+
+
+def gather_notes(ctx, store, matched, runtime, args, log):
+    """Cloud session start: [(project, lines)] of each project's newest sessions and folder notes, not printed yet
+    (the memory index is printed first, sized by what these need). One step per project. Never fails the session."""
     timeout = int(getattr(args, "box_timeout", START_TIMEOUT) or 0)
+    found = []
     for project, path in matched:
         with log.step("box notes (%s)" % project) as st:
             if timeout <= 0:
@@ -472,5 +499,19 @@ def session_start_notes(ctx, store, matched, runtime, args, log):
                     "box of %s: could not list its sessions and notes (%s); the session goes on"
                     % (project, short(exc, 120))
                 )
-            for line in lines:
-                out(line)
+            found.append((project, lines))
+    return found
+
+
+def print_notes(gathered, budget=None):
+    """Print what gather_notes found, in `budget` characters in all when one is given (a pointer line per project
+    says what was left out)."""
+    left = budget
+    for project, lines in gathered:
+        pointer = None
+        if left is not None:
+            lines, pointer = budget_lines(lines, left, project)
+        for line in lines + ([pointer] if pointer else []):
+            out(line)
+            if left is not None:
+                left = max(0, left - len(line) - 1)

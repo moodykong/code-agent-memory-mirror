@@ -57,6 +57,16 @@ def repo_matches(url, repo):
     return path == want or path.endswith("/" + want)
 
 
+def repo_basename(repo):
+    """The folder name a clone of env.json's `repo` gets by default (`owner/name`, an https or ssh URL, with or
+    without `.git`): the last part, as written. None when there is no usable name."""
+    text = re.sub(r"\.git$", "", str(repo or "").strip().rstrip("/\\"), flags=re.I)
+    name = re.split(r"[/\\:]", text)[-1].strip() if text else ""
+    if not name or name in (".", "..") or any(c in name for c in "\0\r\n"):
+        return None
+    return name
+
+
 def origin_url(path):
     rc, stdout, _ = run(["git", "-C", path, "remote", "get-url", "origin"], timeout=5)
     return stdout.strip() if rc == 0 else ""

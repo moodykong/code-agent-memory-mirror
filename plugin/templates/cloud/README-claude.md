@@ -33,7 +33,10 @@ settings never means pasting it again.
     agent-mirror 0.5.6 or later, the Stop hook that asks the session to send or leave behind the files
     `agent-mirror box unsent` lists before it ends; since 0.5.7 only the files for the box, while small
     untracked files are left to the vendor's own hook that asks to commit them);
-  - records a stamp of those setup inputs and the agent-mirror commit on the machine
+  - with agent-mirror 0.5.11 or later, links Claude's memory folders for the folder the setup script runs in
+    and for `<that folder>/<repo name>` of the project, so the memory is in place before Claude Code starts
+    (an assumption about where the vendor clones the repo; the session start links the real folders);
+  - records a stamp of those setup inputs, the memory links and the agent-mirror commit on the machine
     (`~/.config/agent-mirror/bootstrap-stamp.json`, never in the store).
 - Writes timings to `~/agent_setup_probe.txt`, and always exits 0.
 
@@ -59,6 +62,9 @@ settings never means pasting it again.
   session: pin 0.5.6 or later in `store.json` and raise the `# revision:` line once to rebuild the machine.
 - A machine built before agent-mirror 0.5.9 has no plugin link. Its session start adds it (step
   `plugin link check`, which never fails the session); Claude Code may only load it from a later session.
+- A machine built before agent-mirror 0.5.11 has no memory links from the setup. Its session start makes
+  them (drift repair) and prints each project's memory index right away, with nothing to do; raise the
+  `# revision:` line once so the vendor rebuilds the machine with the links in place before Claude Code starts.
 - Every session start ends with each project's newest box sessions and their notes, and the shared folders
   that have notes, within `session-start --box-timeout` (20 s by default); it prints one line when it cannot
   list. `box send` in a cloud session needs `--note "<what these files are and why>"`; pin agent-mirror
@@ -71,14 +77,18 @@ settings never means pasting it again.
   written by the setup script, and whether `$HOME` in the setup script is the session's home.
   If the session-start lines do not appear at the start of a session, ask the agent to run
   `agent-mirror session-start` and read the memory index it prints.
-- UNVERIFIED: Claude may load its memory folder before the hook links it, so the first session
-  after setup may not see the memory by itself; the printed index path still lets the agent read it.
+- A real session started without the memory index in the model's context (Claude Code starts on the cached
+  machine before the session's hook can link the memory). So every session start prints each project's
+  memory index itself, in a block that starts with `=== BEGIN agent-mirror memory index`, shortened to fit
+  what Claude Code takes from a hook (never a memory file's body; `session-start --no-memory-index` or
+  `{"cloud": {"print_memory_index": false}}` in `store.json` turns it off). UNVERIFIED: whether Claude Code
+  also loads the memory folder linked during setup by itself.
 - Several repos in one session: when the session starts in a folder above several clones,
   `agent-mirror session-start` scans the child folders (depth 1 and 2) for git repos, matches each origin URL
   to a project's `repo` in the store, and sets up every match. Repos without a project entry are listed and
   left alone. Claude keys memory to the folder the session runs in: with exactly one matching project that
-  folder's memory is linked too; with several, the agent is given each project's memory index path to read
-  (UNVERIFIED how Claude picks the folder in that case).
+  folder's memory is linked too; with several, the agent is given each project's memory index path and index
+  to read (UNVERIFIED how Claude picks the folder in that case).
 
 @@INBOX_NOTE@@
 @@BOX_NOTE@@

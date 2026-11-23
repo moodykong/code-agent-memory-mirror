@@ -1,5 +1,5 @@
 """0.5.2: the fixed cloud setup script, `cloud bootstrap`, drift repair at cloud session start, and the
-session-start step log.
+session-start step log (0.5.11: the memory links made during setup, and the index printed at session start).
 
 The simulations run rendered setup scripts with bash on a fake cloud machine: a home folder inside the
 sandbox, local bare repos standing in for the store remote and the agent-mirror remote (the https URLs
@@ -15,7 +15,7 @@ import sys
 import unittest
 
 from helpers import setUpModule  # noqa: F401 (the sandbox guard runs first)
-from helpers import PLUGIN, REPO, ToolTest, read, sandbox_env, write
+from helpers import PLUGIN, REPO, ToolTest, is_link, memory_dir, read, sandbox_env, write
 
 TOOL_URL = "https://github.com/example-org/agent-mirror-tool"
 STORE_URL = "https://github.com/example-org/my-agent-store.git"
@@ -371,6 +371,38 @@ class CloudMachineSimulationTest(ToolTest):
         self.assertEqual(self.stamp(home)["projects"], stamp["projects"])
         rec, _ = last_record(home)
         self.assertEqual(steps_of(rec)["setup drift check"], "ok")
+
+    def test_the_memory_link_exists_before_the_session_and_the_session_start_prints_the_index(self):
+        """0.5.11. Claude Code on the web: the setup runs in the session folder before the repo is cloned into it,
+        and Claude Code is started on the cached machine before the session's hook runs. The memory links must be
+        there already, and the session start prints the index whatever the harness loaded."""
+        shutil.rmtree(self.clone)  # the vendor clones the repo only when a session is attached
+        home = self.new_machine()
+        self.run_script(self.setup_script, home)
+        memory = os.path.join(home, "agent-mirror-store", "memory", "demo")
+        for folder in (self.clone, self.session_dir):
+            link = memory_dir(home, folder)
+            self.assertTrue(is_link(link), link)
+            self.assertEqual(os.path.realpath(link), os.path.realpath(memory))
+        self.assertFalse(os.path.exists(self.clone))
+        note = read(os.path.join(home, "agent_setup_probe.txt"))
+        self.assertIn("memory link (setup): demo for the assumed clone folder %s: " % self.clone, note)
+        self.assertIn("memory links (setup): ok in", note)
+        links = self.stamp(home)["memory_links"]
+        self.assertEqual(links["session_folder"], self.session_dir)
+        # the session is attached: the repo is cloned, then the SessionStart hook runs
+        os.makedirs(self.clone)
+        self.git("init", "-q", "-b", "work", cwd=self.clone)
+        rc, out = self.session_start(home)
+        self.assertEqual(rc, 0, out)
+        index = os.path.join(memory, "MEMORY.md")
+        self.assertIn("\n=== BEGIN agent-mirror memory index: project demo, 1 line, %s. " % index, out)
+        self.assertIn(
+            "\n  - [Shared](shared.md): shared memory\n=== END agent-mirror memory index: project demo [", out
+        )
+        self.assertEqual(os.path.realpath(memory_dir(home, self.clone)), os.path.realpath(memory))
+        self.assertEqual(steps_of(last_record(home)[0])["memory index (demo)"], "ok")
+        self.assertNotIn("this machine was set up without the memory links", out)  # the stamp has the record
 
     def test_a_machine_built_before_the_stop_hook_gets_it_at_session_start(self):
         """A snapshot built by 0.5.5 has three hooks; the stamp is unchanged, and the session start adds the fourth."""

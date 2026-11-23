@@ -132,10 +132,77 @@ bootstrap --project NAME --vendor claude|codex`. Changing these three keys never
   added during a running session from a later session on, and the next session starts from the cached
   machine again, without it: raise the `# revision:` line once so the vendor rebuilds the machine with all
   four hooks.
+- For Claude, `cloud bootstrap` also makes the memory links a session will need, before any session exists
+  (Claude Code is started on the cached machine before the session's hook runs). It assumes the vendor's layout
+  (plugin/docs/platforms.md, "The memory index on cloud machines"): the folder the setup script runs in is where a
+  session with several repos starts, and each repo is cloned into `<that folder>/<repo name>`, the name taken
+  from `repo` in env.json as written. It links Claude's memory folder for each project's assumed clone folder,
+  for a clone that is already there, and for the setup folder itself when exactly one project is set up (the rule
+  `session-start` uses: with several projects that folder is linked to none). The paths and the slugs come from
+  the same functions `session-start` uses. Each link, with the path it assumed, goes into the note file
+  (`memory link (setup): ...`) and the stamp (`memory_links`); the step is `memory links (setup)`. The links of
+  `session-start` stay the authority: it links the folders the session really runs in, and a link made for a
+  folder that never appears does no harm. On a machine built before 0.5.11 the stamp has no `memory_links`
+  record, and the drift repair makes the links at every session start until the machine is rebuilt. Codex
+  reads the store directly and gets no memory link.
 - So `setup_commands` must be safe to run twice (`command -v jq >/dev/null || apt-get install -y jq`).
   They run as root on a cloud machine. They come only from the default branch, which a cloud session never
   writes: a developer machine's sync applies only `memory/` from an inbox branch and holds everything
   else, `projects/*/env.json` and `store.json` included, for `agent-mirror review`.
+
+## The memory index at a cloud session start
+
+On a cloud runtime `session-start` prints each project's memory index itself, so the agent has it whether or
+not the harness loaded `MEMORY.md` (on Claude Code on the web it was seen not to; see plugin/docs/platforms.md).
+It prints it as early as it can: right after the project discovery lines and the memory index path lines, before
+the session's dependency sync, start commands and linking. A developer machine prints nothing of it. Only the index is printed, never the body
+of a memory file. One block per project:
+
+```
+=== BEGIN agent-mirror memory index: project demo, 3 lines, /root/agent-mirror-store/memory/demo/MEMORY.md. The memory files it names are in /root/agent-mirror-store/memory/demo/; read one when it is relevant [1f0c2a9e] ===
+  - [Test layout](test_layout.md): unit tests live next to the module they test
+  - [Release steps](release_steps.md): tag after the changelog entry, never before
+  - [Data folder](data_folder.md): raw files are read-only; derived files go to out/
+=== END agent-mirror memory index: project demo [1f0c2a9e] ===
+```
+
+- The index is data: its lines are indented by two spaces and never hold three `=` in a row, control
+  characters become spaces, and values of environment variables whose names look secret become `***`, so no
+  text in it can end the block early. The token is made from the index's content.
+- The output is bounded. Claude Code adds at most 10,000 characters of a hook's output to the context; more is
+  saved to a file the model is not asked to read, and only the first 2,000 characters reach it. So everything a
+  cloud `session-start` prints stays within 9,000 characters, and the index comes early enough to lead even
+  that preview.
+- Lines are shortened by priority, not by position. Only routine lines, one per link or folder made (as many as
+  the store has skills), are summarised: before the index, past 4,000 characters; in the setup work after it
+  (dependency sync, start commands, linking), whenever printing them would cost the index room. A warning, a
+  refusal, "left alone", "something is already at", a step result or a header line is always kept, wherever it
+  comes; only if the whole output would otherwise pass its ceiling is any of them left out. One line says what
+  was left out, for example `agent-mirror: left out here to keep this hook's output within Claude Code's limit:
+  76 routine lines (76 linked); ...`, and at the ceiling also how many other lines and how many warnings among them.
+- The setup work and the box listing run before the index is printed, with their output kept back, so that the
+  blocks are sized last, by what is left after the kept setup lines, the room the box listing needs (up to 1,000
+  characters) and the timing line (cut to 600 characters); the blocks are split between projects so that a small
+  index is shown whole, and shrink further rather than let the total pass 9,000. The box listing is printed at the
+  end within what is left (a pointer line says what was left out).
+- A block that does not fit keeps every line: each line is cut at a word to 200 characters (marked ` [...]`),
+  then to lower limits down to 60; as a last resort the last lines are listed by title only (`- [Title](file.md)`),
+  and only when even the titles do not fit are the last lines left out. A note line in the block says how many
+  lines were cut, listed by title only or left out, and that the full index is at its path:
+
+```
+  - [Topic 38](topic_38.md): word0 word1 word2 word3 [...]
+  - [Topic 39](topic_39.md)
+  - [Topic 40](topic_40.md)
+agent-mirror: to fit the session start output, 39 of 41 lines were cut to at most 60 characters at a word, marked [...]; the last 2 are listed by title only. The full index is /root/agent-mirror-store/memory/demo/MEMORY.md
+```
+
+- An index over Claude Code's loader limits (25,000 bytes or 200 lines) gets one more line after the first: the
+  harness would cut it, and the printed copy is shortened to fit instead.
+- The step log records one step per project, `memory index (NAME)`, with `printed_bytes`, `lines_shortened`,
+  `lines_by_title` and `lines_not_shown`; `probe` shows them. The step never fails the session.
+- To turn it off: `session-start --no-memory-index`, or in store.json `{"cloud": {"print_memory_index": false}}`
+  for every cloud session. Neither is required.
 
 ## Sessions above several clones
 
@@ -158,7 +225,8 @@ folder for that clone to the project's memory.
 Claude keys memory to the folder the session runs in. When the session runs above the clones and exactly
 one project matched, the session folder's memory folder is linked to that project's memory as well. When
 several projects matched, `session-start` prints each project's memory index path so the agent can read
-them; how Claude picks its memory folder in that case is UNVERIFIED. Commands that work on one project
+them (and, on a cloud runtime, each index itself); how Claude picks its memory folder in that case is
+UNVERIFIED. Commands that work on one project
 (`box`, `install --project-path`) stop with "several projects found" and ask for `--project`.
 
 The `box` commands with `--project NAME` and no `--project-path` look for the clone of NAME: the repo of

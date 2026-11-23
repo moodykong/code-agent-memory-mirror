@@ -45,6 +45,9 @@ The store is a git repo you own (keep it private). It holds data only, never a p
 - `cloud_push`: `"inbox"` (the default for new and adopted stores, and what agent-mirror assumes when the
   key is missing) or `"main"` (the old behaviour: cloud sessions push straight to the main branch).
   See "Inbox branches" below.
+- `cloud.print_memory_index` (optional, since 0.5.11): `false` stops a cloud `session-start` from printing each
+  project's memory index (see project-config.md, "The memory index at a cloud session start"). Missing or
+  `true`: it prints it.
 
 ## Inbox branches (`cloud_push: "inbox"`)
 
@@ -168,7 +171,7 @@ unit that needs no decision.
 | `<codex home>/AGENTS.md` | `AGENTS.md` | Codex |
 | `~/.agents/skills/<name>` | `skills/<name>` | Codex and other agents that read shared skills, one link per store skill |
 | `<claude home>/skills/<name>` | `skills/<name>` | Claude Code, one link per store skill |
-| `<claude home>/projects/<slug>/memory` | `memory/<memory_project>/` | Claude Code, per project |
+| `<claude home>/projects/<slug>/memory` | `memory/<memory_project>/` | Claude Code, per project (on a cloud machine also made during setup for the folders a session is expected to start in) |
 | `<claude home>/skills/agent-mirror` | the `plugin/` folder of the agent-mirror checkout that ran `install` (not the store) | Claude Code: the plugin skills, `/agent-mirror:<skill>` (since 0.5.9) |
 
 The plugin link belongs to the program, not to the store, and is never a unit of the plan. Claude Code loads
@@ -231,6 +234,10 @@ a markdown file with YAML front matter (`name`, `description`, `metadata.type`, 
 
 `MEMORY.md` files merge with git's union driver (`.gitattributes`), so two machines adding index lines
 at the same time do not conflict.
+
+Claude Code loads at most the first 200 lines or 25,000 bytes of a `MEMORY.md` and drops the rest: keep each
+index line to one short line and put the detail in the memory file. `doctor` prints a `PROBLEM` line, naming the
+three longest lines, for an index over either limit; `sync` on a developer machine warns in one line.
 
 ## The box index
 

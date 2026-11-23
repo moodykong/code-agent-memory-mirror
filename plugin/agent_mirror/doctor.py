@@ -1,9 +1,9 @@
-"""doctor: report runtime, config, store state, links, hooks, tools and box settings."""
+"""doctor: report runtime, config, store state, links, memory index sizes, hooks, tools and box settings."""
 
 import os
 import shutil
 
-from agent_mirror import PLUGIN_ROOT, __version__, machine, pluginlink, recipes
+from agent_mirror import PLUGIN_ROOT, __version__, machine, memory_index, pluginlink, recipes
 from agent_mirror.box import describe_box
 from agent_mirror.config import config_projects
 from agent_mirror.hooks import status_line
@@ -208,6 +208,8 @@ def cmd_doctor(args, ctx):
         )
     except SystemExit:
         out("plan: could not be built")
+    for line in memory_index.doctor_lines(store):  # a PROBLEM line for each index Claude Code would cut
+        out(line)
     out("hooks (claude): %s" % status_line(ctx))
     out("tools:")
     names = store.project_names()

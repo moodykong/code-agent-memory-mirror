@@ -34,8 +34,9 @@ project name, the store URL, the agent-mirror URL and the runtime marker.
 - Codex has no stop hook here: nothing checks for unsent files when a turn ends. The store's `AGENTS.md`
   tells the agent to run `agent-mirror box unsent` before finishing, to commit the small untracked files it
   leaves to git as usual, and to send (`box send`) or leave behind (`box skip`) each file it lists for the box.
-- Every `agent-mirror session-start` ends with each project's newest box sessions and their notes, and the
-  shared folders that have notes, within `--box-timeout` (20 s by default). `box send` in a cloud session
+- Every `agent-mirror session-start` prints each project's memory index (since agent-mirror 0.5.11; shortened
+  to fit, `--no-memory-index` turns it off), then ends with each project's newest box sessions and their notes,
+  and the shared folders that have notes, within `--box-timeout` (20 s by default). `box send` in a cloud session
   needs `--note "<what these files are and why>"`; pin agent-mirror 0.5.3 or later in `store.json`, since
   the first-session prompt uses `--note` (`cloud render` warns).
 - UNVERIFIED: whether `agent-mirror sync` can push from the VM product with the access Codex used to check out

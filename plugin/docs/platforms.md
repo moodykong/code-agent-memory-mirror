@@ -302,6 +302,44 @@ Since 0.5.9 `cloud bootstrap` (through `install`) also makes the plugin link for
 `session-start` makes it on a machine built before (step `plugin link check`, after `hooks check`; local file
 operations only, logged, never failing the session). On a real cloud machine both are UNVERIFIED.
 
+## The memory index on cloud machines
+
+What a real Claude Code on the web session showed (2026-11): the user instructions and skills that the setup
+script linked were in the model's context, its memory index was not, although the store clone, the memory link
+and every memory file were there. The vendor's log said "Claude Code process started (warm spare)" in the second
+the setup finished; minutes later the session was attached, the repo was cloned into `/home/user/<repo>`, and only
+then did the SessionStart hook make the memory link (it needs the clone's path). The same conversation, resumed
+twice on fresh machines where the link had existed for hours, still had no index in context. Why is not known: a
+resumed conversation may not load memory again, the harness may not follow the link there, or the index was over
+the loader limit (it was 26,323 bytes). So since 0.5.11 the fix does not depend on why:
+
+- Documented (code.claude.com/docs/en/hooks, "JSON output"): a hook's plain stdout is capped at 10,000
+  characters, measured over the whole output; over the cap Claude Code saves it to a file and gives Claude only
+  the path and a preview of the first 2,000 characters, and does not ask Claude to read the file. SessionStart
+  stdout is added to Claude's context, and SessionStart hooks run again when a conversation is resumed.
+- Documented (code.claude.com/docs/en/memory, "How it works"): the first 200 lines or 25KB of `MEMORY.md`,
+  whichever comes first, load at session start, and the rest is dropped. A developer machine warned "MEMORY.md
+  is 25.9KB (limit: 24.4KB) ... lines were cut off"; 24.4 KiB is 25,000 bytes, so agent-mirror reads 25KB as
+  25,000 bytes. `doctor`, `sync` (developer machines) and the printed block warn about an index over either limit.
+- A cloud `session-start` prints each project's index itself, in a block that starts with `=== BEGIN
+  agent-mirror memory index` (see project-config.md, "The memory index at a cloud session start"). Everything
+  it prints stays within 9,000 characters, and the block comes right after the project discovery, before the
+  session's setup work, so that it would lead even the 2,000-character preview.
+- ASSUMED (the vendor's layout, as the session above showed it): the setup script runs in the folder where a
+  session with several repos starts (`/home/user`), and each selected repo is cloned into `<that
+  folder>/<repo name>`, where a session with one repo starts. `cloud bootstrap` links Claude's memory folders for
+  those paths during setup, so they are there before Claude Code starts. `session-start` links the folders the
+  session really runs in, so a wrong assumption leaves only an unused link.
+- UNVERIFIED: whether Claude Code loads a memory folder linked during setup in a session on a rebuilt machine,
+  and which copy of the index the model then relies on.
+
+The one session that settles it: raise the `# revision:` line of the pasted setup script once (the vendor rebuilds
+its cached machine with the setup-time links), start one new session with a single repo, and before anything else
+ask the agent to quote the first two lines of its memory index from its context and say where each came from: a
+memory reminder of the harness (the harness loaded the linked folder) or the `=== BEGIN agent-mirror memory
+index` block of the session-start hook. Then `ls -l ~/.claude/projects/` and the `memory_links` record in
+`~/.config/agent-mirror/bootstrap-stamp.json` show that the link of the session's folder was made during setup.
+
 ## Claude Code on the web: what a real session showed
 
 Checked in real sessions with an rclone box (2026-11):

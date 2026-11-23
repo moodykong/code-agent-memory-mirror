@@ -18,6 +18,12 @@ Each new session starts from the vendor's cached machine, so the stamp a repair 
 next session: the repair repeats at every session start until the vendor rebuilds the machine (raise
 the `# revision:` line of the pasted script to make it rebuild).
 
+For Claude, bootstrap also makes the memory links a session will need before any session exists (make_setup_links:
+the folder the setup ran in and <that folder>/<repo name> of each project, on an assumption about the vendor's
+layout stated below), and records them in the stamp and the note file. Claude Code is started on the cached machine
+before the session's hook can link anything, so a link made only at session start can come too late. A machine
+built before 0.5.11 has no record of them in its stamp: the drift repair makes them at session start.
+
 Setup commands run with `bash -c` in the folder the setup script ran in, with STORE, TOOL, AM and NOTE
 set as the setup scripts of 0.5.1 set them. Their output goes to the vendor's setup log during
 bootstrap and nowhere during a repair; the step log and the note file hold names, times and exit
@@ -31,7 +37,9 @@ memory/ from an inbox branch (inbox.py), so env.json, projects/*/cloud/ and stor
 branch come only from a person.
 """
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -42,7 +50,20 @@ import time
 from agent_mirror import PLUGIN_ROOT, __version__, companions
 from agent_mirror.platforms import current, new_group_kwargs, real_inside, stop_tree
 from agent_mirror.runtime import CLOUD_RUNTIMES, detect_runtime
-from agent_mirror.util import err, exe_path, git, is_git_toplevel, not_a_clone, out, run, short, tilde, warn, write_text
+from agent_mirror.util import (
+    err,
+    exe_path,
+    git,
+    is_git_toplevel,
+    norm,
+    not_a_clone,
+    out,
+    run,
+    short,
+    tilde,
+    warn,
+    write_text,
+)
 
 STAMP_NAME = "bootstrap-stamp.json"
 STAMP_SCHEMA = 1
@@ -57,6 +78,8 @@ STEP_TIMEOUT = 1800
 REPAIR_TIMEOUT = 900  # drift repair at session start, all steps together (the Claude hook allows 1800 s)
 VENDOR_AGENT = {"claude": "claude", "codex": "codex"}
 OUT_OF_TIME = "skipped (out of time)"
+SETUP_LINKS = "memory_links"  # the stamp's record of the memory links made during setup (since 0.5.11)
+SETUP_LINKS_STEP = "memory links (setup)"
 
 
 def script_env(store_root, note):
@@ -413,6 +436,119 @@ def run_setup(plat, runner, project, inputs, step_timeout):
         runner.run(name, [[bash, "-c", cmd]], step_timeout, "bash -c %s" % json.dumps(cmd), env=runner.env)
 
 
+# memory links made during setup ------------------------------------------------------------------------------
+#
+# AN ASSUMPTION about the vendor's layout, as a real Claude Code on the web session showed it: the setup script runs
+# in the folder where a session with several repos later starts (the session folder, /home/user there), and each
+# repo selected for a session is cloned into <session folder>/<repo name>, the folder where a session with one repo
+# starts. Claude Code keys a project's memory to the folder its session starts in, and it is started on the cached
+# machine before the session exists, so these links are made during setup for the assumed folders. session-start
+# stays the authority: it links the folders the session really runs in, with its own discovery, whatever was assumed
+# here; a link for a folder that never appears does no harm. Codex reads the store directly and needs no memory
+# link, so nothing here is for it.
+
+
+def setup_link_targets(ctx, projects, repos, folder):
+    """([(project, folder to link, basis)], session folder) for the memory links a session will need.
+
+    Uses the functions session-start uses: discover_projects for clones that already exist (the setup may run after
+    the vendor cloned), and Discovery.parent_link for which project's memory the session folder gets (exactly one
+    project: that one; several: none). repos: {project: env.json `repo`}; a project's assumed clone folder is
+    <folder>/<repo_basename(repo)>. When the setup runs inside a clone, only that clone is linked."""
+    from agent_mirror.projects import Discovery, discover_projects, repo_basename
+
+    d = discover_projects(ctx, None, folder)
+    targets, seen = [], set()
+
+    def add(name, path, basis):
+        if (name, norm(path)) not in seen:
+            seen.add((name, norm(path)))
+            targets.append((name, path, basis))
+
+    for name, path in d.matched:
+        add(name, path, "clone found at setup")
+    if d.mode != "scan":
+        return targets, d.start
+    expected = []
+    for name in projects:
+        base = repo_basename(repos.get(name))
+        if base:
+            add(name, os.path.join(d.start, base), "assumed clone folder")
+        expected.append((name, os.path.join(d.start, base) if base else d.start))
+    session = Discovery(d.start)
+    session.matched = list(d.matched) + [pair for pair in expected if pair not in d.matched]
+    parent = session.parent_link()
+    if parent:
+        add(parent[0], parent[1], "session folder")
+    return targets, d.start
+
+
+def link_state(link, target):
+    """'linked' when the memory folder `link` is a link to `target`, else what it is."""
+    from agent_mirror.links import describe, is_linklike
+
+    if is_linklike(link) and os.path.exists(link) and norm(os.path.realpath(link)) == norm(os.path.realpath(target)):
+        return "linked"
+    if os.path.lexists(link):
+        return "not linked (%s)" % short(describe(link), 120)
+    return "not linked"
+
+
+def make_setup_links(ctx, store, projects, repos, folder, dry_run, note=None, quiet=False):
+    """Make the memory links of setup_link_targets with the plan and apply code session-start uses (memory units
+    only). Returns (the stamp's record or None, step status). quiet keeps apply's lines out of the output (a session
+    start). Never raises."""
+    try:
+        return _make_setup_links(ctx, store, projects, repos, folder, dry_run, note, quiet)
+    except Exception as exc:  # noqa: BLE001 (never fail the setup or the session)
+        warn("could not make the memory links of the setup: %s" % short(exc, 160))
+        return None, "failed (%s)" % short(exc, 60)
+
+
+def _make_setup_links(ctx, store, projects, repos, folder, dry_run, note, quiet):
+    from agent_mirror.apply import apply_plan
+    from agent_mirror.install import memory_link_path
+    from agent_mirror.plan import Plan
+
+    if not folder or not os.path.isdir(folder):
+        return None, "skipped (the session folder %s does not exist)" % (folder or "?")
+    targets, start = setup_link_targets(ctx, projects, repos, folder)
+    record = {"at": utc(), "session_folder": start, "links": []}
+    if not targets:
+        return record, "skipped (nothing to link: no project has a repo name in env.json)"
+    buf = io.StringIO()
+    keep = contextlib.redirect_stdout(buf) if quiet else contextlib.nullcontext()
+    keep_err = contextlib.redirect_stderr(buf) if quiet else contextlib.nullcontext()
+    with keep, keep_err:
+        plan = Plan(ctx, ["claude"], [(name, path) for name, path, _ in targets])
+        apply_plan(ctx, plan, dry_run, "setup memory links", only=["memory:%s" % n for n in plan.project_names()])
+    missing = 0
+    for name, path, basis in targets:
+        link, _ = memory_link_path(ctx, path)
+        state = link_state(link, store.memory_store(name))
+        if state != "linked":
+            state = "would link" if dry_run else state
+            missing += 1
+        record["links"].append({"project": name, "path": path, "basis": basis, "memory_dir": link, "status": state})
+        if note:
+            note("memory link (setup): %s for the %s %s: %s %s" % (name, basis, path, tilde(link), state))
+    if dry_run:
+        return record, "skipped (dry run)"
+    if missing:
+        return record, "failed (%d of %d not linked)" % (missing, len(targets))
+    return record, "ok"
+
+
+def setup_links_summary(record):
+    """One line about the memory links of a stamp record."""
+    links = (record or {}).get("links") or []
+    if not links:
+        return "none (%s)" % ("nothing to link" if record else "no record")
+    return "; ".join(
+        "%s for the %s %s: %s" % (e.get("project"), e.get("basis"), e.get("path"), e.get("status")) for e in links
+    )
+
+
 def self_cmd(store_root, *args):
     return [sys.executable, os.path.join(PLUGIN_ROOT, "bin", "agent-mirror"), "--store", store_root] + list(args)
 
@@ -440,6 +576,7 @@ def cmd_cloud_bootstrap(args, ctx):
         plat, note=note, capture=False, dry_run=args.dry_run, cwd=os.getcwd(), env=script_env(store.root, note)
     )
     ref, why = setup_ref(store.root, timeout)
+    repos = {}  # project: env.json `repo` on the default branch, for the memory links
     stamp = {
         "schema": STAMP_SCHEMA,
         "vendor": args.vendor,
@@ -468,6 +605,7 @@ def cmd_cloud_bootstrap(args, ctx):
                 runner.note("project %s: skipped (%s)" % (project, short(problem, 160)))
                 stamp["projects"][project] = skipped_entry(short(problem, 160))
                 continue
+            repos[project] = env.get("repo")
             problems = input_problems(env)
             if problems:
                 for p in problems:
@@ -493,6 +631,14 @@ def cmd_cloud_bootstrap(args, ctx):
         steps.append(("hooks install", self_cmd(store.root, "hooks", "install", "--agent", "claude")))
     for name, argv in steps:
         runner.run(name, [argv], STEP_TIMEOUT)
+    if agent == "claude":
+        # the memory links a session will need, before Claude Code is started on the cached machine
+        start = time.time()
+        out("memory links for the folders a session is expected to start in (session-start corrects them):")
+        record, status = make_setup_links(ctx, store, args.project, repos, os.getcwd(), args.dry_run, runner.note)
+        runner.finish(SETUP_LINKS_STEP, start, status)
+        if record is not None:
+            stamp[SETUP_LINKS] = record
     if args.dry_run:
         return 0
     try:
@@ -559,12 +705,14 @@ def _repair(ctx, store, args, log):
         env=script_env(store.root, note),
     )
     status = "ok"
+    repos = {}
     for project in sorted(stamp["projects"]):
         old = stamp["projects"][project] or {}
         env, problem = read_json_at(store.root, ref, "projects/%s/env.json" % project, timeout)
         if env is None:
             warn("setup drift: project %s: %s; not checked" % (project, problem))
             continue
+        repos[project] = env.get("repo")
         problems = input_problems(env)
         if problems:
             warn("setup drift: project %s: %s; its setup steps are not run" % (project, "; ".join(problems)))
@@ -607,6 +755,20 @@ def _repair(ctx, store, args, log):
             )
         else:
             out("setup drift: %s repaired" % project)
+    if agent == "claude" and SETUP_LINKS not in stamp:
+        # built by a bootstrap older than 0.5.11: make the memory links its setup would have made
+        start = time.time()
+        record, links = make_setup_links(
+            ctx, store, sorted(stamp["projects"]), repos, stamp.get("cwd"), args.dry_run, runner.note, quiet=True
+        )
+        log.add(SETUP_LINKS_STEP, start, time.time(), links)
+        out(
+            "setup drift: this machine was set up without the memory links of the setup (an older agent-mirror); "
+            "%s: %s" % ("would make them" if args.dry_run else "made them now", setup_links_summary(record))
+        )
+        if record is not None and not args.dry_run:
+            stamp[SETUP_LINKS] = record
+            changed = True
     if changed and not args.dry_run:
         rc, commit, _ = git(store.root, ["rev-parse", ref], timeout)
         stamp["store"] = {"ref": ref, "commit": commit.strip() if rc == 0 else None}
@@ -628,6 +790,8 @@ def stamp_lines(plat):
         "bootstrap stamp: %s, vendor %s, tool %s (%s)"
         % (stamp.get("at", "?"), stamp.get("vendor", "?"), (tool.get("commit") or "?")[:12], tool.get("version", "?"))
     ]
+    if SETUP_LINKS in stamp:
+        lines.append("  memory links made during setup: %s" % setup_links_summary(stamp.get(SETUP_LINKS)))
     for name, rec in sorted((stamp.get("projects") or {}).items()):
         failed = (rec or {}).get("failed") or []
         if not (rec or {}).get("inputs"):

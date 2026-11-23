@@ -96,7 +96,7 @@ agent-mirror box push --project <name> --only <folder>
 agent-mirror sync
 ```
 
-It commits and pushes the memory written today to the store (the hooks have usually done it already). In a preview: `agent-mirror sync --dry-run`.
+It commits and pushes the memory written today to the store (the hooks have usually done it already). In a preview: `agent-mirror sync --dry-run`. If it prints a warning that a memory index is over Claude Code's loader limits, quote that warning in the report under **Left as it is**.
 
 ### 6. Report
 

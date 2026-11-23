@@ -6,6 +6,9 @@ Each run of session-start appends one JSON line to <cache>/session-start.jsonl:
      "started": "2026-11-18T10:00:00Z", "ended": "...", "seconds": 12.3, "self_updated": false,
      "steps": [{"name": "store pull", "started": "...", "ended": "...", "seconds": 0.4, "status": "ok"}, ...]}
 
+A step may carry a few counts of its own next to those keys (since 0.5.11 the cloud step "memory index (NAME)":
+printed_bytes, lines_shortened, lines_by_title, lines_not_shown); readers ignore keys they do not know.
+
 When the cloud self-update runs session-start again with the new code, the steps of the first run are
 handed to the second one in an environment variable, so one session start is still one record.
 `agent-mirror probe` prints the last record. The file keeps the newest records only.
@@ -24,6 +27,7 @@ FILE_NAME = "session-start.jsonl"
 HANDOFF_VAR = "AGENT_MIRROR_SESSION_STEPS"
 SCHEMA = 1
 KEEP = 50
+BASE_KEYS = ("name", "started", "ended", "seconds", "status")
 
 
 def iso(ts):
@@ -40,16 +44,21 @@ class Step:
         self.start = time.time()
         self.end = None
         self.status = "ok"
+        self.extra = {}  # counts of the step (numbers only, never output)
 
     def as_dict(self, end=None):
         end = self.end if self.end is not None else (end if end is not None else time.time())
-        return {
-            "name": self.name,
-            "started": iso(self.start),
-            "ended": iso(end),
-            "seconds": round(end - self.start, 2),
-            "status": self.status,
-        }
+        found = dict((k, v) for k, v in self.extra.items() if k not in BASE_KEYS)
+        found.update(
+            {
+                "name": self.name,
+                "started": iso(self.start),
+                "ended": iso(end),
+                "seconds": round(end - self.start, 2),
+                "status": self.status,
+            }
+        )
+        return found
 
 
 class StepLog:
@@ -176,8 +185,15 @@ def record_lines(rec):
         )
     ]
     for s in rec.get("steps") or []:
+        extra = ", ".join("%s %s" % (k, s[k]) for k in sorted(s) if k not in BASE_KEYS)
         lines.append(
-            "  %-44s %7.1f s  %s" % (short(s.get("name", "?"), 44), float(s.get("seconds") or 0), s.get("status", "?"))
+            "  %-44s %7.1f s  %s%s"
+            % (
+                short(s.get("name", "?"), 44),
+                float(s.get("seconds") or 0),
+                s.get("status", "?"),
+                " (%s)" % extra if extra else "",
+            )
         )
     if not rec.get("steps"):
         lines.append("  (no steps recorded)")

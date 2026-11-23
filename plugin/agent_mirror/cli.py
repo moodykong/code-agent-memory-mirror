@@ -189,6 +189,12 @@ def build_parser():
         help="cloud: seconds for listing each project's newest box sessions and their notes (default 20; 0 skips it)",
     )
     s.add_argument(
+        "--no-memory-index",
+        action="store_true",
+        help="cloud: do not print each project's memory index (printed by default, shortened to fit the hook "
+        "output; store.json cloud.print_memory_index false turns it off for every session)",
+    )
+    s.add_argument(
         "--push-check-timeout",
         type=float,
         default=5.0,

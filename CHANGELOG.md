@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.5.11
+
+The memory index on cloud machines.
+
+**The defect.** Since the first cloud release, a cloud session has not had its project's memory index in its
+context. The setup script links the user instructions and skills, and those reached the model; the memory
+link is made by the SessionStart hook, because only then is the clone's path known, but the vendor starts
+Claude Code on its cached machine as soon as the setup finishes, minutes before that. In a real Claude Code on
+the web session the model had no `MEMORY.md` content although the store, the link and every memory file were
+there, and the same conversation resumed on fresh machines, where the link had existed for hours, still had
+none. Why the harness missed it there is not known, so the fix does not depend on it.
+
+- **Session start prints the index.** On a cloud runtime `session-start` now prints each project's memory index
+  itself, right after the project discovery and before the session's dependency sync, start commands and
+  linking (so it leads the output): one block per project that starts with `=== BEGIN agent-mirror memory index`,
+  names the project, the file, the number of lines and the folder where the memory files are, and ends with an
+  `=== END` line. Only the index, never a memory file's body. The index is treated as data: its lines are
+  indented and never hold three `=` in a row, control characters become spaces, and the delimiters carry a token
+  made from the content, so the index cannot end the block early. A developer machine prints nothing new.
+- **Within the hook output limit.** Claude Code adds at most 10,000 characters of a hook's output to the context
+  and saves more to a file the model is not asked to read (its hooks reference). Everything a cloud
+  `session-start` prints now stays within 9,000 characters. Lines are shortened by priority, not by position: only
+  routine lines, one per link or folder made, are summarised (past 4,000 characters before the index, and in the
+  setup work after it whenever printing them would cost the index room), in one line such as "76 routine lines (76
+  linked)"; a warning, a refusal, "left alone", "something is already at", a step result or a header line is always
+  kept, unless the total would otherwise pass its ceiling. The setup work and the box listing run before the index
+  is printed, with their output kept back, so the blocks are sized last by what really follows them; the box
+  listing is printed at the end within what is left (a pointer line says what was left out), and the timing line
+  is cut to 600. Should the
+  output ever pass the cap, the 2,000-character preview starts with the index. A block that does
+  not fit keeps every line, cut at a word to 200 characters and then to lower limits, then by title only for the
+  last lines, and leaves lines out only when even the titles do not fit; a note line says how many were cut,
+  listed by title or left out, and where the full index is. The step log records `memory index (NAME)` with
+  `printed_bytes`, `lines_shortened`, `lines_by_title` and `lines_not_shown`; the step never fails the session.
+- **Off switches** (optional, default on): `session-start --no-memory-index`, and in store.json
+  `{"cloud": {"print_memory_index": false}}`.
+- **The memory links are made during setup.** For Claude, `cloud bootstrap` now links Claude's memory folders
+  before any session exists: for each project's assumed clone folder, `<setup folder>/<repo name>` (the name from
+  `repo` in env.json), for a clone already there, and for the setup folder itself when exactly one project is set
+  up (the rule session-start uses). This rests on an assumption about the vendor's layout (the setup runs in the
+  folder where a session with several repos starts, and each repo is cloned into it), stated in the code and in
+  plugin/docs/platforms.md; `session-start` stays the authority and links the folders the session really runs
+  in. The links and the paths they assumed go into the note file and the stamp (`memory_links`; `probe --full`
+  shows them). The drift repair makes them on a machine built before this release. Codex gets no memory link (it
+  reads the store directly).
+- **A warning for an index Claude Code would cut.** Claude Code loads at most the first 200 lines or 25,000 bytes
+  of `MEMORY.md` (documented, and matching the warning it prints). `doctor` prints a `PROBLEM` line for each index
+  over a limit, naming its three longest lines by title and length, with the remedy: keep each index line to one
+  short line and move detail into the memory file. `sync` on a developer machine warns in one line and never
+  stops. The printed block says so in one line. The wrap-up skill reports that warning when `sync` prints it.
+
+What an existing cloud environment needs: nothing for the printed index, which comes with the next session
+start once `store.json` pins 0.5.11 or later. The links made during setup need the vendor's cached machine to be
+rebuilt: raise the `# revision:` line of the pasted setup script once and save. Until then the drift repair makes
+them at each session start, after Claude Code has started, so only the printed index helps there. Old setup
+scripts and machines keep working; stores and records of 0.5.2 to 0.5.10 need no change.
+
 ## 0.5.10
 
 - The wrap-up skill gives `box unsent` 60 s (`--time-limit 60`). On a clone with several hundred thousand files

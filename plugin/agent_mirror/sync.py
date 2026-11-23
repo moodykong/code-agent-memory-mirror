@@ -1,5 +1,8 @@
 """sync: adopt stray memory files, secret scan, commit, pull --rebase, push. Never force.
 
+On a developer machine it also warns, in one line and without stopping, when a memory index is over Claude Code's
+loader limits (memory_index.py).
+
 Only memory/, skills/, machines/, AGENTS.md and CLAUDE.md are committed. A lock
 file in the store's git folder stops two runs at once (a hook and a timer, say).
 
@@ -215,6 +218,13 @@ def _sync(args, ctx, store, timeout, gitdir):
         out("dry run: nothing will change")
     adopt_strays(ctx, store, dry)
     runtime = detect_runtime()
+    if runtime not in CLOUD_RUNTIMES:
+        # never blocks: Claude Code would cut an index over its loader limits (a cloud session prints a shortened copy)
+        from agent_mirror.memory_index import sync_warning
+
+        over = sync_warning(store)
+        if over:
+            warn(over)
     # A cloud machine is throwaway: it never publishes a machine profile, even if one was written by mistake.
     wanted = [p for p in SYNC_PATHS if not (p == "machines" and runtime in CLOUD_RUNTIMES)]
     paths = [p for p in wanted if os.path.lexists(os.path.join(root, p))]

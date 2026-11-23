@@ -78,6 +78,9 @@ Cloud sessions: write `projects/my-project/env.json` in the store (start from
 README it writes under `projects/my-project/cloud/`. The setup script is pasted once per environment
 (with a read-only store token); later changes to env.json or to the pinned agent-mirror version reach the
 cloud machine at the next session start. Select the store repo next to the project in every session.
+A cloud session start prints each project's memory index into the session (Claude Code on the web was seen
+starting without it; see "The memory index on cloud machines" in
+[plugin/docs/platforms.md](plugin/docs/platforms.md)).
 
 The plugin is named `agent-mirror` (the repository keeps its name). `agent-mirror install` links it into
 Claude Code (see "End of day on your own machine"); that link is the way on a machine with the program, so
@@ -151,9 +154,9 @@ existed. Codex has no plugin link.
 | `install [--agents claude,codex] [--project NAME --project-path PATH] [--memory-dir PATH] [--strict]` | for a fresh machine: apply every unit that needs no decision and list the rest (`--strict`: exit 4, change nothing, when the machine is not fresh); for Claude also the plugin link (`apply` makes it too) |
 | `machine [--name NAME]` | show this machine's id, name and recorded choices, or set its name |
 | `uninstall` | remove the links into the store and the plugin link, and restore the backups |
-| `doctor` | runtime, config, store state, every expected link (and the plugin link), hooks, tools, box settings |
-| `session-start [--repair-timeout 900] [--box-timeout 20] [--push-check-timeout 5]` | pull the store; on a cloud runtime also update agent-mirror to the pinned ref, repair setup drift (run the setup steps again when the store changed them, add agent-mirror hooks the machine lacks, and for Claude the plugin link), dependency sync, project start commands, install and companion repo links; record the session baseline in each project clone that has a box (what `box unsent` counts from); print the memory index path; on a cloud runtime list each project's newest box sessions with their notes and the shared folders that have notes; on a developer machine print one line per project whose box folders owned by this machine changed since its last push (offline); record each step's time and status in `<cache>/session-start.jsonl` |
-| `sync [--message MSG]` | adopt stray memory files (for projects this machine linked), secret scan, commit, `pull --rebase`, push (never force) |
+| `doctor` | runtime, config, store state, every expected link (and the plugin link), the size of each memory index (a `PROBLEM` line, with its three longest lines, for an index over Claude Code's loader limits), hooks, tools, box settings |
+| `session-start [--repair-timeout 900] [--box-timeout 20] [--push-check-timeout 5] [--no-memory-index]` | pull the store; on a cloud runtime also update agent-mirror to the pinned ref, repair setup drift (run the setup steps again when the store changed them, add agent-mirror hooks the machine lacks, and for Claude the plugin link and the memory links of the setup), dependency sync, project start commands, install and companion repo links; record the session baseline in each project clone that has a box (what `box unsent` counts from); print the memory index path; on a cloud runtime print each project's memory index itself in a delimited block, right after the project discovery and before the setup work (shortened to fit, never a memory file's body; `--no-memory-index` or store.json `cloud.print_memory_index: false` turns it off), and at the end list each project's newest box sessions with their notes and the shared folders that have notes, all within the hook output limit; on a developer machine print one line per project whose box folders owned by this machine changed since its last push (offline); record each step's time and status in `<cache>/session-start.jsonl` |
+| `sync [--message MSG]` | adopt stray memory files (for projects this machine linked), secret scan, commit, `pull --rebase`, push (never force); on a developer machine one warning line when a memory index is over Claude Code's loader limits (it never stops the sync) |
 | `probe [--tcp HOST:PORT] [--url URL]`, `probe --full` | reachability and machine checks, and the last session-start's step times; `--full` is the long first-session report |
 | `hook memory-write`, `hook stop-check [--time-limit 8]` | hook handlers: `memory-write` runs `sync` when the file just written is a store memory, skill or instruction file; `stop-check` (cloud runtimes only, silent elsewhere) asks the agent to send or leave behind the files `box unsent` lists for the box before the turn ends (small untracked files are left to git) and logs each run in `<cache>/stop-check.log`; both always exit 0 |
 | `hooks install\|uninstall\|status [--agent claude]` | add or remove the Claude Code hooks in its user settings, keeping everything else: three on a developer machine, four on a cloud runtime (plus the Stop hook) |
@@ -173,7 +176,7 @@ existed. Codex has no plugin link.
 | `box mount\|unmount [--cache-max-size 10G]` | rclone: mount the shared side read-only with a capped cache (needs FUSE) |
 | `box rclone-env --remote NAME [--out FILE]` | turn a local rclone remote into `RCLONE_CONFIG_*` variables for a cloud machine |
 | `cloud render --project NAME [--vendor claude\|codex\|all]` | write paste-ready setup scripts (fixed bootstraps: paste once per environment), host list, variable names, `runbook.json` and steps for Claude cloud and Codex cloud into the store |
-| `cloud bootstrap --project NAME --vendor claude\|codex [--note FILE]` | run by the setup script on a cloud machine: the project's companion repos, Python and `setup_commands` from env.json on the store's default branch, then links and hooks; records a stamp for the drift repair at session start |
+| `cloud bootstrap --project NAME --vendor claude\|codex [--note FILE]` | run by the setup script on a cloud machine: the project's companion repos, Python and `setup_commands` from env.json on the store's default branch, then links and hooks, and (Claude) the memory links for the folders a session is expected to start in; records a stamp for the drift repair at session start |
 | `cloud secrets --project NAME [--vendor claude\|codex] (--check \| --out FILE [--replace])` | produce the environment's values on this machine from the recipes in env.json; never prints a value |
 | `cloud runbook --project NAME [--vendor V] [--json]` | print the setup steps for a person, or the runbook JSON |
 | `review [list \| show BRANCH \| accept BRANCH [--paths ...] \| discard BRANCH]` | handle inbox branches pushed by cloud sessions (developer machines only) |
@@ -195,10 +198,10 @@ network step warns and carries on. `agent-mirror <command> -h` shows every optio
 | Runtime | How it is detected | What `session-start` does |
 | --- | --- | --- |
 | any | `AGENT_RUNTIME` is set to a runtime name | as for that runtime |
-| `claude-cloud` | `CLAUDE_CODE_REMOTE=true` | pull the store, dependency sync, start commands, install for Claude |
+| `claude-cloud` | `CLAUDE_CODE_REMOTE=true` | pull the store, dependency sync, start commands, install for Claude, print each project's memory index |
 | `claude-local` | `CLAUDECODE` is set | pull the store only |
 | `codex-local` | `CODEX_THREAD_ID`, `CODEX_SESSION_ID` or `CODEX_CI` is set | pull the store only |
-| `codex-cloud` | `AGENT_RUNTIME=codex-cloud` (set on the Codex environment page) | pull the store, dependency sync, start commands, install for Codex |
+| `codex-cloud` | `AGENT_RUNTIME=codex-cloud` (set on the Codex environment page) | pull the store, dependency sync, start commands, install for Codex, print each project's memory index |
 | `unknown` | none of the above | pull the store only |
 
 ## The box
