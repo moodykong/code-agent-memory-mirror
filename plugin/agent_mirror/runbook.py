@@ -7,7 +7,7 @@ README steps from the same data, so the two never drift apart. Step kinds come f
 import re
 
 from agent_mirror import __version__
-from agent_mirror.recipes import plan
+from agent_mirror.recipes import AUTO_MEMORY_VAR, plan
 
 SCHEMA = 1
 STEP_KINDS = ("network-hosts", "env-values", "setup-script", "first-session", "cleanup")
@@ -29,6 +29,8 @@ def first_session_text(vendor, info):
             "read the output against the README notes." % info.get("store_repo", "your store")
         )
     return base
+
+
 PRODUCTS = {
     "claude": "Claude Code on the web (claude.ai/code)",
     "codex": "Codex cloud (newer VM product and legacy container product)",
@@ -107,6 +109,11 @@ def build(project, vendor, env, scripts, hosts, info):
             "printing them).",
         },
     ]
+    if vendor == "claude" and any(r["name"] == AUTO_MEMORY_VAR for r in env_rows):
+        steps[-1]["text"] += (
+            " %s=0 is among them: it lets Claude Code load and maintain the project's memory in hosted sessions, "
+            "where its auto memory is otherwise off." % AUTO_MEMORY_VAR
+        )
     if vendor == "claude":
         steps.append(
             script_step(

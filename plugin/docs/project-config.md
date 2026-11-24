@@ -20,6 +20,7 @@ cloud vendor's settings page or in your local environment.
 | `box` | object | `box`, `doctor`, `probe --full`, `cloud render` | Where bulk files go. See below. |
 | `probe` | object | `probe`, `probe --full` | Extra checks. See below. |
 | `pointers_file` | path relative to the store root | `session-start` | A file you keep in the store that says where the project's large data lives. `session-start` prints its path so the agent can read it. The format is yours. |
+| `claude_auto_memory` | `true` or `false` (default `true`) | `cloud render`, `cloud secrets`, `cloud runbook` | `false` leaves the built-in `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0` out of a Claude environment's values (see "Secret recipes" below). |
 | `companion_repos` | list of `{"repo", "ref", "dir"}` | `cloud bootstrap`, `session-start` (cloud), `cloud render` | Public repos a cloud session needs next to the project but that cannot be attached to the session. See "Companion repos" below. |
 
 ## Commands that agent-mirror runs (`dependency_sync`, `session_start_commands`, `probe.commands`)
@@ -52,6 +53,11 @@ the store is ever run.
 
 Automatic entries, added even when the config does not list them:
 
+- Claude: `CLAUDE_CODE_DISABLE_AUTO_MEMORY` as the literal `0` (since 0.5.13). Claude Code keeps its auto memory
+  off in hosted sessions; this documented value forces it on, so Claude Code loads the project's `MEMORY.md` through
+  the memory link and keeps it up to date. It is not a secret: `env-vars.txt` shows it with its value, and `cloud
+  secrets --out` writes it. To leave it out, set `"claude_auto_memory": false` in env.json; a recipe in `secrets`
+  that names the variable replaces the built-in value (as for every automatic entry). Codex does not get it.
 - Claude: `STORE_REPO_TOKEN`, `ask-user` with `"where": "setup-script"` and placeholder `<STORE_REPO_TOKEN>`
   (the store token in `setup.sh`).
 - Codex: `AGENT_RUNTIME` as the literal `codex-cloud`, and `STORE_REPO_TOKEN` as `ask-user` (the
@@ -152,11 +158,28 @@ bootstrap --project NAME --vendor claude|codex`. Changing these three keys never
 
 ## The memory index at a cloud session start
 
-On a cloud runtime `session-start` prints each project's memory index itself, so the agent has it whether or
-not the harness loaded `MEMORY.md` (on Claude Code on the web it was seen not to; see plugin/docs/platforms.md).
-It prints it as early as it can: right after the project discovery lines and the memory index path lines, before
-the session's dependency sync, start commands and linking. A developer machine prints nothing of it. Only the index is printed, never the body
-of a memory file. One block per project:
+Claude Code on the web keeps its auto memory off unless the environment sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0`
+(see plugin/docs/platforms.md; `cloud render` lists the variable). So a cloud `session-start` decides per project
+whether to print the index itself, from its own environment and from where the memory folder of the session's
+project folder pointed when the hook started (that is, when Claude Code started):
+
+- Auto memory forced on (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=0`, Claude runtime) and the session's folder linked to the
+  project's memory before this session start: the index is not printed; one line says Claude Code's auto memory
+  loads it, and a warning follows when the index is over the loader limits (the harness cuts it).
+- Forced on, but the link was made just now (after Claude Code started): the index is printed as the fallback for
+  this one session, after a line saying so. Forced on, but the session's folder is linked to none of the session's
+  projects (a session above several clones): every index is printed, after a line saying why.
+- Not forced on: the index is printed, after one line saying that the variable turns auto memory on.
+- Codex: the index is printed (the variable is Claude's).
+
+`store.json` `cloud.print_memory_index` chooses: `"auto"` (the default: the rules above), `true` or `"always"`
+(always print, as 0.5.11 and 0.5.12 did), `false` or `"never"` (never print; no line about auto memory either).
+`session-start --no-memory-index` wins over it. A developer machine prints nothing of this. Without a block, the
+setup lines and the box listing simply get the room.
+
+When printed, the index comes as early as it can: right after the project discovery lines and the memory index
+path lines, before the session's dependency sync, start commands and linking. Only the index is printed, never the
+body of a memory file. One block per project:
 
 ```
 === BEGIN agent-mirror memory index: project demo, 3 lines, /root/agent-mirror-store/memory/demo/MEMORY.md. The memory files it names are in /root/agent-mirror-store/memory/demo/; read one when it is relevant [1f0c2a9e] ===
@@ -211,8 +234,8 @@ agent-mirror: This copy is shortened (2 of 3 summaries cut at a word, marked [..
 - The step log records one step per project, `memory index (NAME)`, with `printed_bytes`, `lines_shortened`,
   `summaries_cut`, `lines_by_title` (title and file name only), `lines_by_file_name` and `lines_not_shown`; `probe`
   shows them. The step never fails the session.
-- To turn it off: `session-start --no-memory-index`, or in store.json `{"cloud": {"print_memory_index": false}}`
-  for every cloud session. Neither is required.
+- The step records why a block was not printed: `skipped (Claude Code's auto memory loads it)`, `skipped
+  (--no-memory-index)` or `skipped (store.json cloud.print_memory_index is false)`.
 
 ## Sessions above several clones
 

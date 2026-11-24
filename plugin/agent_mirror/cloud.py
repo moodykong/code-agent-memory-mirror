@@ -101,8 +101,19 @@ def hosts_for(env, store_host, box):
 
 
 def env_names_for(env, vendor, box):
+    """The env-vars.txt lines: NAME= for each variable, NAME=value for the non-secret built-ins (Codex's runtime
+    marker; for Claude CLAUDE_CODE_DISABLE_AUTO_MEMORY=0, or the value of a literal recipe in "secrets" that names
+    it, or NAME= for another recipe; left out with "claude_auto_memory": false)."""
     lines = ["AGENT_RUNTIME=codex-cloud"] if vendor == "codex" else []
     seen = {"AGENT_RUNTIME"}
+    if vendor == "claude" and recipes.auto_memory_wanted(env):
+        own = recipes.covering_entry(recipes.AUTO_MEMORY_VAR, recipes.entries(env))
+        if own is None:
+            value = recipes.AUTO_MEMORY_ON
+        else:
+            value = str(own.get("value")) if own.get("recipe") == "literal" else ""
+        lines.append("%s=%s" % (recipes.AUTO_MEMORY_VAR, value))
+        seen.add(recipes.AUTO_MEMORY_VAR)
     wanted = [str(n).strip() for n in env.get("env_var_names") or []]
     if str(box.get("backend") or "").lower() == "azure-blob":
         wanted += list(SP_VARS)

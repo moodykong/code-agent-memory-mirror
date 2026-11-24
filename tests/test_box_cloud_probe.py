@@ -309,18 +309,20 @@ class ProbeTest(ToolTest):
             "--full",
             "--project-path",
             self.project,
-            env=self.offline_env(AGENT_MIRROR_STORE=empty_store),
+            env=self.offline_env(AGENT_MIRROR_STORE=empty_store, CLAUDE_CODE_DISABLE_AUTO_MEMORY="0"),
             timeout=300,
         )
         self.assertEqual(rc, 0, out)
         for title in ("1 where am I", "4 environment variable names", "8 box", "10 dependency sync timing", "done"):
             self.assertIn("===== %s" % title, out)
+        self.assertRegex(out, r"\nCLAUDE_CODE_DISABLE_AUTO_MEMORY +set to '0'\n")  # 0.5.13: not secret, its value
         self.assertIn("skipped: no project matched", out)
         self.assertIn("skipped: no dependency_sync in the project config", out)
         self.assertIn("probe: 0 pass, 0 fail", out)
         rc, out = self.run_tool("probe", "--full", with_store=False, env=self.offline_env(), timeout=300)
         self.assertEqual(rc, 0, out)
         self.assertIn("store: none configured", out)
+        self.assertRegex(out, r"\nCLAUDE_CODE_DISABLE_AUTO_MEMORY +-\n")
 
     def test_quick_probe_without_network_settings(self):
         rc, out = self.run_tool("probe", "--project", "demo", "--project-path", self.project, env={"DEMO_API_URL": "x"})

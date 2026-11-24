@@ -568,6 +568,7 @@ class CloudSessionIndexTest(ToolTest):
             for d in range(1, 9)
         ]
         write(self.s("projects", "demo", "box_index.jsonl"), json.dumps({"sessions": sessions}) + "\n")
+        self.init_git()  # a store clone with an upstream, as on a real machine: the pull line is the real one
         rc, out = self.start()  # the machine is set up
         self.assertEqual(rc, 0, out)
         rc, out = self.start()  # the session

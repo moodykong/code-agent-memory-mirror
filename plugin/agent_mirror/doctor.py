@@ -98,6 +98,8 @@ def cmd_doctor(args, ctx):
     if refusal:
         out("  PROBLEM  the agent-mirror clone: %s" % refusal)
     out("runtime: %s" % runtime)
+    if runtime in CLOUD_RUNTIMES:
+        out(memory_index.auto_memory_state())
     cfg_path = plat.config_file()
     out(
         "config: %s (%s)%s"

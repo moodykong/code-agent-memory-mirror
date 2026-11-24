@@ -304,41 +304,49 @@ operations only, logged, never failing the session). On a real cloud machine bot
 
 ## The memory index on cloud machines
 
-What a real Claude Code on the web session showed (2026-11): the user instructions and skills that the setup
-script linked were in the model's context, its memory index was not, although the store clone, the memory link
-and every memory file were there. The vendor's log said "Claude Code process started (warm spare)" in the second
-the setup finished; minutes later the session was attached, the repo was cloned into `/home/user/<repo>`, and only
-then did the SessionStart hook make the memory link (it needs the clone's path). The same conversation, resumed
-twice on fresh machines where the link had existed for hours, still had no index in context. Why is not known: a
-resumed conversation may not load memory again, the harness may not follow the link there, or the index was over
-the loader limit (it was 26,323 bytes). So since 0.5.11 the fix does not depend on why:
+Verified in two real Claude Code on the web sessions (2026-11-24):
 
-- Documented (code.claude.com/docs/en/hooks, "JSON output"): a hook's plain stdout is capped at 10,000
-  characters, measured over the whole output; over the cap Claude Code saves it to a file and gives Claude only
-  the path and a preview of the first 2,000 characters, and does not ask Claude to read the file. SessionStart
-  stdout is added to Claude's context, and SessionStart hooks run again when a conversation is resumed.
-- Documented (code.claude.com/docs/en/memory, "How it works"): the first 200 lines or 25KB of `MEMORY.md`,
-  whichever comes first, load at session start, and the rest is dropped. A developer machine warned "MEMORY.md
-  is 25.9KB (limit: 24.4KB) ... lines were cut off"; 24.4 KiB is 25,000 bytes, so agent-mirror reads 25KB as
-  25,000 bytes. `doctor`, `sync` (developer machines) and the printed block warn about an index over either limit.
-- A cloud `session-start` prints each project's index itself, in a block that starts with `=== BEGIN
-  agent-mirror memory index` (see project-config.md, "The memory index at a cloud session start"). Everything
-  it prints stays within 9,000 characters, and the block comes right after the project discovery, before the
-  session's setup work, so that it would lead even the 2,000-character preview.
-- ASSUMED (the vendor's layout, as the session above showed it): the setup script runs in the folder where a
-  session with several repos starts (`/home/user`), and each selected repo is cloned into `<that
-  folder>/<repo name>`, where a session with one repo starts. `cloud bootstrap` links Claude's memory folders for
-  those paths during setup, so they are there before Claude Code starts. `session-start` links the folders the
-  session really runs in, so a wrong assumption leaves only an unused link.
-- UNVERIFIED: whether Claude Code loads a memory folder linked during setup in a session on a rebuilt machine,
-  and which copy of the index the model then relies on.
+- In a hosted session the harness's auto memory is OFF: the model's system prompt had no memory section, although
+  the memory link of the session's project folder had existed for an hour before Claude Code started, and none of
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SAFE_MODE` or
+  `CLAUDE_CODE_DISABLE_CLAUDE_MDS` was set (`CLAUDE_CODE_REMOTE=true` was). This is why the earlier sessions had no
+  index in context.
+- With `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0` among the environment's variables (documented: "Set to 0 to force auto
+  memory on even when --bare mode or autoMemoryEnabled: false would otherwise disable it"), a new session had the
+  memory section, naming `/root/.claude/projects/-home-user/memory/`, and the whole `MEMORY.md` in context from the
+  harness, read through agent-mirror's link, with complete summaries. The user instructions were current too.
+- So the harness follows the link, and the link must exist before Claude Code starts: the links `cloud bootstrap`
+  makes during setup (since 0.5.11) are what make it work. A multi-repo session starts above the clones, outside any
+  git repo, so its project folder is the session folder (`/home/user`).
+- `autoMemoryEnabled: true` in settings is the same as leaving it unset: it cannot turn memory on there.
 
-The one session that settles it: raise the `# revision:` line of the pasted setup script once (the vendor rebuilds
-its cached machine with the setup-time links), start one new session with a single repo, and before anything else
-ask the agent to quote the first two lines of its memory index from its context and say where each came from: a
-memory reminder of the harness (the harness loaded the linked folder) or the `=== BEGIN agent-mirror memory
-index` block of the session-start hook. Then `ls -l ~/.claude/projects/` and the `memory_links` record in
-`~/.config/agent-mirror/bootstrap-stamp.json` show that the link of the session's folder was made during setup.
+Since 0.5.13, `cloud render` lists `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0` among a Claude environment's values, and a
+cloud `session-start` prints the index itself only where Claude Code does not load it (see project-config.md, "The
+memory index at a cloud session start"); with the variable set and the link in place before the session, it prints
+one line instead. `doctor` and `probe` on a cloud runtime say whether auto memory is forced on.
+
+Documented limits: a hook's plain stdout is capped at 10,000 characters, measured over the whole output; over the
+cap Claude Code saves it to a file and gives Claude only the path and a preview of the first 2,000 characters
+(code.claude.com/docs/en/hooks, "JSON output"); a cloud `session-start` keeps everything it prints within 9,000.
+The loader reads the first 200 lines or 25KB of `MEMORY.md`, whichever comes first, and drops the rest
+(code.claude.com/docs/en/memory); a developer machine warned "MEMORY.md is 25.9KB (limit: 24.4KB)", so agent-mirror
+reads 25KB as 25,000 bytes. `doctor`, `sync` (developer machines) and a cloud session start warn about an index
+over either limit.
+
+ASSUMED (the vendor's layout): the setup script runs in the folder where a session with several repos starts
+(`/home/user`), and each selected repo is cloned into `<that folder>/<repo name>`, where a session with one repo
+starts. `session-start` links the folders the session really runs in, so a wrong assumption leaves only an unused
+link (and that session's index is printed).
+
+VERIFIED on a real session (2026-11): with auto memory forced on, a memory saved by the session through Claude
+Code's own memory folder lands in the store clone through the link; the memory-write hook runs `sync`, which
+pushes an inbox branch through the vendor's GitHub access (the store repo must be selected in the session); the
+next developer sync applies it, with the index union-merged, and deletes the branch.
+
+Still UNVERIFIED on a real machine:
+
+- whether the harness reads `MEMORY.md` again after the session-start hook pulled the store, or keeps the copy it
+  read when Claude Code started (from the cached machine's store clone, which may be older);
 
 ## Claude Code on the web: what a real session showed
 

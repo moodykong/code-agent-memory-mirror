@@ -20,6 +20,17 @@ from agent_mirror.util import expand, run, short
 RECIPE_TYPES = ("rclone-remote", "local-file", "env", "literal", "azure-keyvault", "ask-user")
 STORE_TOKEN = "STORE_REPO_TOKEN"
 STORE_TOKEN_PLACEHOLDER = "<STORE_REPO_TOKEN>"
+# Claude Code on the web keeps its auto memory off in hosted sessions; this documented variable set to 0 forces it on,
+# so the harness loads the project's MEMORY.md (through the memory link) and keeps it up to date. Every Claude
+# environment gets it as a built-in literal, unless env.json says "claude_auto_memory": false; a recipe in "secrets"
+# naming the variable replaces the built-in value (as for every built-in entry).
+AUTO_MEMORY_VAR = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+AUTO_MEMORY_ON = "0"
+AUTO_MEMORY_KEY = "claude_auto_memory"
+AUTO_MEMORY_PURPOSE = (
+    "lets Claude Code load and maintain the project's memory (MEMORY.md) in hosted sessions, where its auto memory "
+    "is otherwise off; not a secret"
+)
 
 
 class Item:
@@ -119,10 +130,26 @@ def problems(env):
     return found
 
 
-def automatic_entries(vendor):
-    """Entries every environment of this vendor needs, whatever the config says."""
+def auto_memory_wanted(env):
+    """True unless env.json turns the built-in CLAUDE_CODE_DISABLE_AUTO_MEMORY=0 off ("claude_auto_memory": false)."""
+    return env.get(AUTO_MEMORY_KEY) is not False
+
+
+def automatic_entries(vendor, env=None):
+    """Entries every environment of this vendor needs, whatever the config says (env: the project config, for the
+    one built-in it can turn off)."""
     if vendor == "claude":
-        return [
+        found = []
+        if auto_memory_wanted(env or {}):
+            found.append(
+                {
+                    "recipe": "literal",
+                    "name": AUTO_MEMORY_VAR,
+                    "value": AUTO_MEMORY_ON,
+                    "instructions": AUTO_MEMORY_PURPOSE,
+                }
+            )
+        return found + [
             {
                 "recipe": "ask-user",
                 "name": STORE_TOKEN,
@@ -153,7 +180,7 @@ def all_entries(env, vendor):
     for e in configured:
         if isinstance(e, dict):
             names.update(entry_names(e))
-    extra = [e for e in automatic_entries(vendor) if not set(entry_names(e)) & names]
+    extra = [e for e in automatic_entries(vendor, env) if not set(entry_names(e)) & names]
     if vendor == "claude":
         configured = [e for e in configured if not (isinstance(e, dict) and "AGENT_RUNTIME" in entry_names(e))]
     return configured + extra, set(id(e) for e in extra)

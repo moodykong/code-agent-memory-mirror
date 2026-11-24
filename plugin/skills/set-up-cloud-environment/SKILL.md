@@ -66,7 +66,7 @@ Read back the names and lengths it prints. Never open the file to look.
 Ask the user to open the vendor's environment page and create or edit the environment. For each step of the runbook:
 
 - **Network hosts:** `agent-mirror clip copy <allowed-hosts file>`, then `agent-mirror clip check`. Tell the user which access level to choose and where to paste.
-- **Variables:** `agent-mirror clip copy --secret <values file>`, then `agent-mirror clip check --secret`. Confirm the names match the runbook, then the user pastes. If the page takes one variable at a time, copy them one by one.
+- **Variables:** `agent-mirror clip copy --secret <values file>`, then `agent-mirror clip check --secret`. Confirm the names match the runbook, then the user pastes. If the page takes one variable at a time, copy them one by one. For Claude the values include `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0` (not a secret): it lets Claude Code load and maintain the project's memory in hosted sessions, where its auto memory is otherwise off.
 - **Setup script:** `agent-mirror clip copy <setup script>`, then `agent-mirror clip check`. After pasting, the user replaces each placeholder named in the runbook with the item they created, on the page only (the store token only needs read access). The copy in the store keeps its placeholder. The script is pasted once per environment: later project settings changes reach the machine at session start, and raising its `# revision:` number makes the vendor rebuild the machine.
 - The user saves.
 

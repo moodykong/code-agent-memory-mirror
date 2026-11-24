@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.5.13
+
+Claude Code's own memory in hosted sessions.
+
+- **The cause, now known.** Two real Claude Code on the web sessions showed that a hosted session keeps the harness's
+  auto memory OFF: no memory section in the system prompt, although the memory link existed before Claude Code
+  started and none of the variables that turn it off was set. 0.5.11 and 0.5.12 worked around it by printing the
+  index at session start. The real fix is the documented `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0` ("Set to 0 to force
+  auto memory on"): with it among the environment's variables, a new session had the memory section and the whole
+  `MEMORY.md` in context from the harness, read through agent-mirror's link made during setup.
+- **`cloud render` lists it.** Every Claude environment gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0` as a built-in,
+  non-secret value: in `env-vars.txt` (with its value), in `cloud secrets --check` and `--out`, and in the runbook's
+  variables step with one sentence on what it is for. `"claude_auto_memory": false` in env.json leaves it out; a
+  recipe in `secrets` naming the variable replaces the value. Codex does not get it.
+- **Session start prints the index only where Claude Code does not load it.** On a Claude runtime with the variable
+  set to 0, a project whose memory folder (of the session's project folder) was linked before the session started
+  gets one line instead of the block, plus a warning when its index is over the loader limits (the harness cuts
+  it). A link made just now (after Claude Code started) or a session above several clones gets the block as the
+  fallback, after a line saying why. Without the variable the block is printed, after one line saying how to turn
+  auto memory on. Codex prints the block as before.
+- **`cloud.print_memory_index` has three values:** `"auto"` (the default: the rules above), `true` or `"always"`
+  (always print, the behaviour of 0.5.11 and 0.5.12), `false` or `"never"`. `--no-memory-index` still wins.
+- **`doctor` and `probe`** on a cloud runtime print one line saying whether auto memory is forced on, naming the
+  variable; `probe --full` lists the variable with its value (it is not secret).
+
+What an existing cloud environment needs: add the one variable `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0` on the
+environment's settings page and pin 0.5.13 or later in `store.json`. No new paste of the setup script. The links made
+during setup (0.5.11) are what the harness reads, so a machine built before 0.5.11 also needs its `# revision:` line
+raised once.
+
 ## 0.5.12
 
 The printed memory index keeps every file name.

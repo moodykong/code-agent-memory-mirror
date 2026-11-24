@@ -313,9 +313,9 @@ def _setup_work(ctx, store, d, runtime, args, log):
     return rc
 
 
-def _print_index_and_setup(store, names, runtime, args, log, counter, setup, gathered):
-    """The memory index blocks, then the setup work's lines, all sized before anything is printed. Returns the
-    characters left for the box listing.
+def _print_index_and_setup(store, names, runtime, args, log, counter, setup, gathered, skipped=None):
+    """The memory index blocks of the projects in `names` (`skipped` maps the others to their step status), then
+    the setup work's lines, all sized before anything is printed. Returns the characters left for the box listing.
 
     By priority: the setup lines that are not routine (warnings, refusals, "left alone", step results) come first,
     up to a ceiling that keeps room for one summary line, a box pointer line and the timing line; then every index
@@ -351,7 +351,7 @@ def _print_index_and_setup(store, names, runtime, args, log, counter, setup, gat
     show_routine = bool(routine) and not other and rest - routine_size >= needed(store, names, args)
     if show_routine:
         summary, summary_size = None, routine_size
-    print_blocks(store, names, runtime, args, log, max(0, rest - summary_size))
+    print_blocks(store, names, runtime, args, log, max(0, rest - summary_size), skipped)
     for line in lines if show_routine else kept:
         out(line)
     if summary:
@@ -454,6 +454,11 @@ def _session_start(args, ctx, store, runtime, log, counter=None):
             rc = self_update(store, args.timeout, args.dry_run, handoff=handoff)
         if rc is not None:
             return rc, True
+        # where the memory folder of the session's project folder points before anything here links it: what Claude
+        # Code found when it started (memory_index.plan_blocks)
+        from agent_mirror.memory_index import link_snapshot
+
+        snapshot = link_snapshot(ctx)
         from agent_mirror.bootstrap import repair_drift
 
         repair_drift(ctx, store, args, log)
@@ -487,7 +492,14 @@ def _session_start(args, ctx, store, runtime, log, counter=None):
         if counter is not None:
             counter.release()
         print_index_lines(store, d, names)
-        box_room = _print_index_and_setup(store, names, runtime, args, log, counter, setup.getvalue(), gathered)
+        from agent_mirror.memory_index import plan_blocks
+
+        shown, notes, skipped = plan_blocks(store, names, runtime, args, snapshot)
+        for line in notes:
+            out(line)
+        box_room = _print_index_and_setup(
+            store, shown, runtime, args, log, counter, setup.getvalue(), gathered, skipped
+        )
     else:
         out("local runtime: only the store pull runs")
     from agent_mirror.box.unsent import session_start_baselines

@@ -223,7 +223,10 @@ class RunbookTest(ToolTest):
         self.assertEqual(setup["placeholders"][0]["placeholder"], "<STORE_REPO_TOKEN>")
         self.assertEqual(setup["placeholders"][0]["secret"], "STORE_REPO_TOKEN")
         variables = dict((v["name"], v["recipe"]) for v in book["steps"][1]["variables"])
-        self.assertEqual(variables, {"API_TOKEN": "env", "NOT_COVERED": "none"})
+        # 0.5.13: every Claude environment also gets CLAUDE_CODE_DISABLE_AUTO_MEMORY=0, a built-in literal
+        self.assertEqual(
+            variables, {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "literal", "API_TOKEN": "env", "NOT_COVERED": "none"}
+        )
         self.assertIn("agent-mirror probe --full", book["steps"][3]["prompt"])
         readme = read(self.s("projects", "demo", "cloud", "claude", "README.md"))
         self.assertIn("## Steps", readme)

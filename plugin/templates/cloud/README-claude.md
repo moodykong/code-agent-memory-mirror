@@ -65,6 +65,8 @@ settings never means pasting it again.
 - A machine built before agent-mirror 0.5.11 has no memory links from the setup. Its session start makes
   them (drift repair) and prints each project's memory index right away, with nothing to do; raise the
   `# revision:` line once so the vendor rebuilds the machine with the links in place before Claude Code starts.
+- An environment set up before agent-mirror 0.5.13 lacks `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0`: add that one variable
+  on the settings page (no new paste of the setup script); until then each session start prints the index.
 - Every session start ends with each project's newest box sessions and their notes, and the shared folders
   that have notes, within `session-start --box-timeout` (20 s by default); it prints one line when it cannot
   list. `box send` in a cloud session needs `--note "<what these files are and why>"`; pin agent-mirror
@@ -77,12 +79,13 @@ settings never means pasting it again.
   written by the setup script, and whether `$HOME` in the setup script is the session's home.
   If the session-start lines do not appear at the start of a session, ask the agent to run
   `agent-mirror session-start` and read the memory index it prints.
-- A real session started without the memory index in the model's context (Claude Code starts on the cached
-  machine before the session's hook can link the memory). So every session start prints each project's
-  memory index itself, in a block that starts with `=== BEGIN agent-mirror memory index`, shortened to fit
-  what Claude Code takes from a hook (never a memory file's body; `session-start --no-memory-index` or
-  `{"cloud": {"print_memory_index": false}}` in `store.json` turns it off). UNVERIFIED: whether Claude Code
-  also loads the memory folder linked during setup by itself.
+- Memory: Claude Code keeps its auto memory off in hosted sessions. `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0`, one of
+  the values in `env-vars.txt` (not a secret), turns it on: Claude Code then loads the project's `MEMORY.md`
+  through the memory link made during setup and keeps it up to date (verified on a real session). Where it does
+  not load it (the variable is missing, the link was made only at session start, or a session above several
+  clones), each session start prints the index itself, in a block that starts with `=== BEGIN agent-mirror memory
+  index`, shortened to fit what Claude Code takes from a hook. `doctor` and `probe` show whether the variable is
+  set. `{"cloud": {"print_memory_index": "always"}}` or `false` in `store.json` changes when the index is printed.
 - Several repos in one session: when the session starts in a folder above several clones,
   `agent-mirror session-start` scans the child folders (depth 1 and 2) for git repos, matches each origin URL
   to a project's `repo` in the store, and sets up every match. Repos without a project entry are listed and

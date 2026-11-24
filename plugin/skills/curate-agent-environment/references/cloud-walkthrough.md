@@ -33,7 +33,7 @@ One field at a time. For each: say which box, put the text on the clipboard, rea
 
 1. Create the store token.
 2. Create the environment and set network access and the host list.
-3. Paste the variable values from the owner-only file.
+3. Paste the variable values from the owner-only file. For Claude they include `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0`, which is not a secret: it lets Claude Code load and maintain the project's memory in hosted sessions, where its auto memory is otherwise off.
 4. Paste the setup script (once; it does not change when the project settings change), then replace the token placeholder in the clone line.
 5. Save.
 

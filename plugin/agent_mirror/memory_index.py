@@ -431,36 +431,154 @@ def allocate(needs, total):
 # the cloud session start ------------------------------------------------------------------------------------
 
 
-def enabled(store):
-    """(True, None) unless store.json sets cloud.print_memory_index to false; then (False, why)."""
+ALWAYS, AUTO, NEVER = "always", "auto", "never"
+
+
+def print_mode(store, args=None):
+    """(mode, why) for the printed index: --no-memory-index, else store.json cloud.print_memory_index: "auto" (the
+    default: print unless Claude Code's auto memory loads the index), true or "always" (always print; true was the
+    default of 0.5.11 and 0.5.12), false or "never" (never print)."""
+    if getattr(args, "no_memory_index", False):
+        return NEVER, "--no-memory-index"
     try:
         cloud = store.meta().get("cloud")
     except (Exception, SystemExit):  # noqa: BLE001 (an unreadable store.json leaves the default)
-        return True, None
+        return AUTO, None
     value = cloud.get(SETTING) if isinstance(cloud, dict) else None
-    if value is False or (isinstance(value, str) and value.strip().lower() in ("false", "off", "no", "0")):
-        return False, "store.json cloud.%s is false" % SETTING
-    return True, None
+    text = value.strip().lower() if isinstance(value, str) else None
+    if value is False or text in ("false", "never", "off", "no", "0"):
+        return NEVER, "store.json cloud.%s is false" % SETTING
+    if value is True or text in ("true", "always", "on", "yes", "1"):
+        return ALWAYS, "store.json cloud.%s is true" % SETTING
+    return AUTO, None
+
+
+def auto_memory_forced(environ=None):
+    """True when Claude Code's auto memory is forced on in this environment (CLAUDE_CODE_DISABLE_AUTO_MEMORY=0)."""
+    from agent_mirror.recipes import AUTO_MEMORY_ON, AUTO_MEMORY_VAR
+
+    return str((os.environ if environ is None else environ).get(AUTO_MEMORY_VAR, "")).strip() == AUTO_MEMORY_ON
+
+
+def auto_memory_state(environ=None):
+    """One line for doctor and probe on a cloud runtime: Claude Code's auto memory as this environment sets it."""
+    from agent_mirror.recipes import AUTO_MEMORY_VAR
+
+    environ = os.environ if environ is None else environ
+    value = environ.get(AUTO_MEMORY_VAR)
+    if auto_memory_forced(environ):
+        return "auto memory (Claude Code): forced on (%s=0): Claude Code loads and maintains MEMORY.md itself" % (
+            AUTO_MEMORY_VAR
+        )
+    why = "is not set" if value is None else "is %r, not 0" % short(value, 20)
+    return (
+        "auto memory (Claude Code): not forced on (%s %s): a hosted Claude Code session keeps it off; add %s=0 to the "
+        "environment's variables (`agent-mirror cloud render` lists it)" % (AUTO_MEMORY_VAR, why, AUTO_MEMORY_VAR)
+    )
+
+
+def link_snapshot(ctx):
+    """Where the memory folder of this session's project folder points, as the hook starts (before session-start
+    links anything): {"folder", "link", "target"}. The project folder is the git root of the folder Claude Code runs
+    in (CLAUDE_PROJECT_DIR, else the current folder), or that folder outside any repo (a session above several
+    clones). Never raises."""
+    from agent_mirror.install import memory_link_path
+    from agent_mirror.links import is_linklike
+    from agent_mirror.util import expand, git_toplevel
+
+    try:
+        start = os.path.realpath(expand(ctx.plat.env.get("CLAUDE_PROJECT_DIR") or os.getcwd()))
+        folder = (git_toplevel(start, timeout=5) if os.path.isdir(start) else None) or start
+        link, _ = memory_link_path(ctx, folder)
+        target = os.path.realpath(link) if is_linklike(link) and os.path.exists(link) else None
+        return {"folder": folder, "link": link, "target": target}
+    except Exception:  # noqa: BLE001 (no snapshot: every index is printed)
+        return None
+
+
+def plan_blocks(store, names, runtime, args, snapshot, environ=None):
+    """Which indexes a cloud session start prints, decided after the setup work and before anything is printed.
+
+    Returns (projects to print, lines to print before the blocks, {project: step status} for the others). In the
+    mode "auto", on a Claude runtime with auto memory forced on, a project's index is left to Claude Code when the
+    memory folder of the session's project folder pointed at that project's memory before this session start (so it
+    was there when Claude Code started); every other index is printed as the fallback, with one line saying why.
+    Without auto memory forced on, every index is printed, with one line saying how to turn it on."""
+    from agent_mirror.recipes import AUTO_MEMORY_VAR
+    from agent_mirror.util import norm, tilde
+
+    mode, why = print_mode(store, args)
+    if mode == NEVER:
+        return [], [], dict((p, "skipped (%s)" % why) for p in names)
+    if mode == ALWAYS or runtime != "claude-cloud" or args.dry_run or not names:
+        return list(names), [], {}
+    if not auto_memory_forced(environ):
+        hint = "agent-mirror: Claude Code's auto memory is off here; %s=0 in the environment turns it on" % (
+            AUTO_MEMORY_VAR
+        )
+        return list(names), [hint], {}
+    store_of = dict((p, norm(os.path.realpath(store.memory_store(p)))) for p in names)
+    before = (snapshot or {}).get("target")
+    loaded = [p for p in names if before and store_of[p] == norm(before)]
+    now = None
+    if snapshot and os.path.exists(snapshot["link"]):
+        now = norm(os.path.realpath(snapshot["link"]))
+    lines, skipped, printed, late, unlinked = [], {}, [], [], []
+    for p in names:
+        if p in loaded:
+            lines.append(
+                "memory index of %s: not printed here; Claude Code's auto memory loads it (%s=0) through %s"
+                % (p, AUTO_MEMORY_VAR, tilde(snapshot["link"]))
+            )
+            info = measure(index_path(store, p))
+            if info and info["over"]:
+                lines.append(
+                    "warning: the memory index of %s has %s, over %s: Claude Code drops everything past the limit. "
+                    "To fix it: %s (`agent-mirror doctor` names the longest lines)"
+                    % (p, size_text(info), LIMITS_TEXT, REMEDY)
+                )
+            skipped[p] = "skipped (Claude Code's auto memory loads it)"
+            continue
+        printed.append(p)
+        (late if now and now == store_of[p] else unlinked).append(p)
+    folder = (snapshot or {}).get("folder", "?")
+    if late:
+        lines.append(
+            "agent-mirror: the memory folder of this session's folder %s was linked just now, after Claude Code "
+            "started, so its auto memory may not have the index of %s this time; it is printed below"
+            % (folder, ", ".join(late))
+        )
+    if unlinked:
+        lines.append(
+            "agent-mirror: Claude Code's auto memory is forced on, but this session's folder %s is not linked to the "
+            "memory of %s (a session above several clones has none linked), so %s printed below"
+            % (folder, ", ".join(unlinked), "that index is" if len(unlinked) == 1 else "those indexes are")
+        )
+    return printed, lines, skipped
 
 
 def needed(store, names, args, key="need"):
-    """Characters the blocks of these projects need (block_need; 0 when none would be printed)."""
+    """Characters the blocks of these projects need (block_need; 0 in a dry run)."""
     try:
-        on, _ = enabled(store)
-        if not on or getattr(args, "no_memory_index", False) or args.dry_run:
+        if args.dry_run:
             return 0
         return sum(block_need(p, index_path(store, p), key=key) for p in names)
     except Exception:  # noqa: BLE001 (print_blocks reports the problem)
         return 0
 
 
-def print_blocks(store, names, runtime, args, log, budget):
+def print_blocks(store, names, runtime, args, log, budget, skipped=None):
     """Cloud session start: print each project's memory index (never a memory file's body) in `budget` characters
-    in all. One step per project in the step log, with the bytes printed and the lines shortened. Never raises."""
-    if runtime not in CLOUD_RUNTIMES or not names:
+    in all; record a step for each project in `skipped` ({project: status}) without printing it. One step per
+    project in the step log, with the bytes printed and the lines shortened. Never raises."""
+    if runtime not in CLOUD_RUNTIMES:
         return
     try:
-        _print_blocks(store, names, args, log, budget)
+        for project, status in sorted((skipped or {}).items()):
+            with log.step("memory index (%s)" % project) as st:
+                st.status = status
+        if names:
+            _print_blocks(store, names, args, log, budget)
     except Exception as exc:  # noqa: BLE001 (never fail the session)
         warn(
             "could not print the memory index: %s; the session goes on (read the index files named above)" % short(exc)
@@ -468,18 +586,12 @@ def print_blocks(store, names, runtime, args, log, budget):
 
 
 def _print_blocks(store, names, args, log, budget):
-    on, why = enabled(store)
-    if getattr(args, "no_memory_index", False):
-        on, why = False, "--no-memory-index"
     paths = [index_path(store, p) for p in names]
-    if not on or args.dry_run:
+    if args.dry_run:
         for project, path in zip(names, paths):
             with log.step("memory index (%s)" % project) as st:
-                if not on:
-                    st.status = "skipped (%s)" % why
-                else:
-                    out("would print the memory index of %s (%s)" % (project, path))
-                    st.status = "skipped (dry run)"
+                out("would print the memory index of %s (%s)" % (project, path))
+                st.status = "skipped (dry run)"
         return
     needs = [block_need(p, path) for p, path in zip(names, paths)]
     shares = allocate(needs, budget)

@@ -27,7 +27,8 @@ from agent_mirror.box import describe_box
 from agent_mirror.box.extras import fuse_status
 from agent_mirror.links import is_linklike, link_target
 from agent_mirror.projects import discover_projects
-from agent_mirror.runtime import detect_runtime
+from agent_mirror.recipes import AUTO_MEMORY_VAR
+from agent_mirror.runtime import CLOUD_RUNTIMES, detect_runtime
 from agent_mirror.session import command_argv
 from agent_mirror.util import git, git_refusal, out, short, tilde
 
@@ -173,6 +174,14 @@ def box_backend(env):
     return str((env.get("box") or {}).get("backend") or "none").strip().lower()
 
 
+def auto_memory_line():
+    """On a cloud runtime: one line on Claude Code's auto memory as this environment sets it."""
+    if detect_runtime() in CLOUD_RUNTIMES:
+        from agent_mirror.memory_index import auto_memory_state
+
+        out(auto_memory_state())
+
+
 def env_var_report(found):
     names = [str(n) for n in merged(found, "env_var_names")]
     return [n for n in names if os.environ.get(n)], [n for n in names if not os.environ.get(n)]
@@ -188,6 +197,7 @@ def quick_probe(args, ctx):
     t = args.timeout
     plat = ctx.plat
     out("runtime: %s" % detect_runtime())
+    auto_memory_line()
     store, d, found = project_settings(ctx, args)
     urls = []
     default = store_host_url(store)
@@ -299,6 +309,7 @@ def full_probe(args, ctx):
 
     section("1 where am I")
     out("runtime: %s" % detect_runtime())
+    auto_memory_line()
     try:
         user = getpass.getuser()
     except Exception:  # noqa: BLE001
@@ -371,7 +382,7 @@ def full_probe(args, ctx):
             )
         out("%s: .venv %s" % (name, "present" if os.path.isdir(os.path.join(path, ".venv")) else "absent"))
 
-    section("4 environment variable names (set or missing, never values)")
+    section("4 environment variable names (set or missing; a value only for the non-secret %s)" % AUTO_MEMORY_VAR)
     names = [str(n) for n in merged(found, "env_var_names")]
     if not names:
         out("no env_var_names in the project config")
@@ -379,6 +390,8 @@ def full_probe(args, ctx):
         out("%-36s %s" % (n, "set" if os.environ.get(n) else "MISSING"))
     for n in RUNTIME_VARS:
         out("%-36s %s" % (n, "set" if os.environ.get(n) else "-"))
+    value = os.environ.get(AUTO_MEMORY_VAR)  # not a secret: its value is shown
+    out("%-36s %s" % (AUTO_MEMORY_VAR, "-" if value is None else "set to %r" % short(value, 20)))
 
     section("5 links and config (agent-mirror doctor)")
     if d.mode == "forced":

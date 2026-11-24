@@ -45,9 +45,11 @@ The store is a git repo you own (keep it private). It holds data only, never a p
 - `cloud_push`: `"inbox"` (the default for new and adopted stores, and what agent-mirror assumes when the
   key is missing) or `"main"` (the old behaviour: cloud sessions push straight to the main branch).
   See "Inbox branches" below.
-- `cloud.print_memory_index` (optional, since 0.5.11): `false` stops a cloud `session-start` from printing each
-  project's memory index (see project-config.md, "The memory index at a cloud session start"). Missing or
-  `true`: it prints it.
+- `cloud.print_memory_index` (optional, since 0.5.11): when a cloud `session-start` prints each project's memory
+  index itself. `"auto"` (the default, since 0.5.13): unless Claude Code's auto memory loads it
+  (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=0` in the environment and the memory link in place before the session);
+  `true` or `"always"`: always; `false` or `"never"`: never. See project-config.md, "The memory index at a cloud
+  session start".
 
 ## Inbox branches (`cloud_push: "inbox"`)
 
