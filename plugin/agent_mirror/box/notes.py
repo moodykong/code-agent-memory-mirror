@@ -463,9 +463,8 @@ def budget_lines(lines, room, project):
 
     def pointer(n):
         return (
-            "box of %s: %d more line%s not shown here, to keep the session start output short; `agent-mirror box "
-            "sessions --project %s` and `agent-mirror box ls --project %s` list them"
-            % (project, n, "" if n == 1 else "s", q, q)
+            "box of %s: %d more line%s not shown; `agent-mirror box sessions --project %s` and `agent-mirror box ls "
+            "--project %s` list them" % (project, n, "" if n == 1 else "s", q, q)
         )
 
     shown, used = [], len(pointer(len(lines))) + 1

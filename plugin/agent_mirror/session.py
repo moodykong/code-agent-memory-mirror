@@ -42,13 +42,15 @@ hard ceiling. One line says what was left out (held_line). In order:
 - the box listing and the setup work (dependency sync, start commands, linking:
   two routine lines per new store skill) run with their output kept back, so that
   everything still to print is known;
-- the memory index path lines, then the blocks, sized last (_print_index_and_setup):
-  the setup lines that are not routine come first in priority, then the blocks, then
-  the room the box listing needs (up to BOX_NOTES_RESERVE); the routine setup lines
-  are printed only when the blocks lose nothing by it, else summarised;
+- the memory index path lines, then the blocks, sized last (_print_index_and_setup).
+  By priority: the setup lines that are not routine; every index line with its
+  complete title and file name; the box listing (what it needs, up to
+  BOX_NOTES_RESERVE, never less than its pointer line); the index summaries. The
+  routine setup lines are printed only when the blocks lose nothing by it, else
+  summarised. The timing line gets the room its steps need (timing_room);
 - the setup work's lines, in their order;
 - the box listing, in what is left, down to a one-line pointer;
-- the timing line, cut to TIMING_BUDGET.
+- the timing line, cut to the room kept for it (at most TIMING_BUDGET).
 
 A developer machine prints nothing of this, keeps its order and holds nothing back.
 """
@@ -312,18 +314,21 @@ def _setup_work(ctx, store, d, runtime, args, log):
 
 
 def _print_index_and_setup(store, names, runtime, args, log, counter, setup, gathered):
-    """The memory index blocks, then the setup work's lines, all sized before anything is printed.
+    """The memory index blocks, then the setup work's lines, all sized before anything is printed. Returns the
+    characters left for the box listing.
 
     By priority: the setup lines that are not routine (warnings, refusals, "left alone", step results) come first,
-    up to a ceiling that keeps room for one summary line, a box pointer line and the timing line; then the blocks
-    get what is left after those, the room the box listing needs (up to BOX_NOTES_RESERVE) and the timing line; the
-    routine lines (ROUTINE: one per link or folder made) are printed only when the blocks lose nothing by it, and are
-    otherwise summarised in one line."""
+    up to a ceiling that keeps room for one summary line, a box pointer line and the timing line; then every index
+    line with its complete title and file name; then the box listing (what it needs, up to BOX_NOTES_RESERVE, and
+    never less than one pointer line); then the index summaries; and the routine lines (ROUTINE: one per link or
+    folder made) are printed only when the blocks lose nothing by it, and are otherwise summarised in one line. The
+    room for the timing line is estimated from the steps so far (timing_room), not reserved at TIMING_BUDGET."""
     from agent_mirror.memory_index import HOOK_OUTPUT_BUDGET, needed, print_blocks
 
     lines = setup.splitlines()
     printed = counter.count if counter is not None else 0
-    cap = HOOK_OUTPUT_BUDGET - printed - TIMING_BUDGET - NOTES_MIN - HELD_LINE
+    timing = timing_room(log, names)
+    cap = HOOK_OUTPUT_BUDGET - printed - timing - NOTES_MIN - HELD_LINE
     kept, routine, other, warnings, used = [], {}, 0, 0, 0
     for line in lines:
         kind = routine_kind(line)
@@ -336,16 +341,33 @@ def _print_index_and_setup(store, names, runtime, args, log, counter, setup, gat
             other += 1
             warnings += 1 if line.startswith(NOTICE) else 0
     routine_size = sum(len(x) + 1 for x in lines if routine_kind(x))
-    box = min(sum(len(x) + 1 for _, block in gathered for x in block), BOX_NOTES_RESERVE)
-    rest = HOOK_OUTPUT_BUDGET - printed - used - box - TIMING_BUDGET
+    summary = held_line(routine, other, warnings)
+    summary_size = len(summary) + 1 if summary else 0
+    avail = HOOK_OUTPUT_BUDGET - printed - used - timing
+    want = min(sum(len(x) + 1 for _, block in gathered for x in block), BOX_NOTES_RESERVE)
+    least = needed(store, names, args, key="least")  # every index line with its complete title and file name
+    box = min(want, max(min(want, NOTES_MIN), avail - least - summary_size))
+    rest = avail - box
     show_routine = bool(routine) and not other and rest - routine_size >= needed(store, names, args)
-    summary = None if show_routine else held_line(routine, other, warnings)
-    rest -= routine_size if show_routine else (len(summary) + 1 if summary else 0)
-    print_blocks(store, names, runtime, args, log, max(0, rest))
+    if show_routine:
+        summary, summary_size = None, routine_size
+    print_blocks(store, names, runtime, args, log, max(0, rest - summary_size))
     for line in lines if show_routine else kept:
         out(line)
     if summary:
         out(summary)
+    log.timing_limit = timing
+    return max(0, HOOK_OUTPUT_BUDGET - (counter.count if counter is not None else 0) - timing)
+
+
+def timing_room(log, names):
+    """Characters to keep for the timing line: its length with the steps so far and one memory index step per
+    project still to come, at most TIMING_BUDGET."""
+    from agent_mirror.steplog import log_path
+
+    where = " (%s)" % tilde(log_path(log.plat))
+    later = sum(len("; memory index (%s) 000.0 s" % p) for p in names)
+    return min(TIMING_BUDGET, len("timing: ") + len(log.summary()) + later + len(where) + 20)
 
 
 def routine_kind(line):
@@ -408,7 +430,7 @@ def cmd_session_start(args, ctx):
         if not handed_off and not args.dry_run:
             path = log.write()
             if runtime in CLOUD_RUNTIMES:
-                out(timing_line(log, path))
+                out(timing_line(log, path, getattr(log, "timing_limit", TIMING_BUDGET)))
         if counter is not None:
             counter.remove()
 
@@ -465,17 +487,14 @@ def _session_start(args, ctx, store, runtime, log, counter=None):
         if counter is not None:
             counter.release()
         print_index_lines(store, d, names)
-        _print_index_and_setup(store, names, runtime, args, log, counter, setup.getvalue(), gathered)
+        box_room = _print_index_and_setup(store, names, runtime, args, log, counter, setup.getvalue(), gathered)
     else:
         out("local runtime: only the store pull runs")
     from agent_mirror.box.unsent import session_start_baselines
 
     session_start_baselines(store, d.matched, runtime, args.dry_run)  # after the setup work: what `box unsent` counts
     if runtime in CLOUD_RUNTIMES:
-        from agent_mirror.memory_index import HOOK_OUTPUT_BUDGET
-
-        printed = counter.count if counter is not None else 0
-        print_notes(gathered, max(0, HOOK_OUTPUT_BUDGET - printed - TIMING_BUDGET))
+        print_notes(gathered, box_room)
     else:
         print_index_lines(store, d, names)
         from agent_mirror.box.owners import session_start_push_check

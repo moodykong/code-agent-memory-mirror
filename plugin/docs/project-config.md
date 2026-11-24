@@ -181,26 +181,36 @@ of a memory file. One block per project:
   was left out, for example `agent-mirror: left out here to keep this hook's output within Claude Code's limit:
   76 routine lines (76 linked); ...`, and at the ceiling also how many other lines and how many warnings among them.
 - The setup work and the box listing run before the index is printed, with their output kept back, so that the
-  blocks are sized last, by what is left after the kept setup lines, the room the box listing needs (up to 1,000
-  characters) and the timing line (cut to 600 characters); the blocks are split between projects so that a small
-  index is shown whole, and shrink further rather than let the total pass 9,000. The box listing is printed at the
-  end within what is left (a pointer line says what was left out).
-- A block that does not fit keeps every line: each line is cut at a word to 200 characters (marked ` [...]`),
-  then to lower limits down to 60; as a last resort the last lines are listed by title only (`- [Title](file.md)`),
-  and only when even the titles do not fit are the last lines left out. A note line in the block says how many
-  lines were cut, listed by title only or left out, and that the full index is at its path:
+  blocks are sized last. By priority: the kept setup lines; then every index line with its complete title and file
+  name; then the box listing (what it needs, up to 1,000 characters, and never less than its pointer line); then
+  the summaries of the index lines. The timing line gets the room its steps need (at most 600 characters). The
+  blocks are split between projects so that a small index is shown whole, and shrink rather than let the total
+  pass 9,000. The box listing is printed at the end within what is left (a pointer line says what was left out).
+- A line is never cut inside its `[Title](file.md)` part: the file name is what the agent needs to open a memory.
+  The smallest form of a line `- [Title](file.md): summary` is the complete `- [Title](file.md)`; only the summary
+  is cut, at a word, marked ` [...]`, down to nothing. Room is shared by need: every line first gets its title and
+  file name, then what is left goes to the summaries by water-filling, so short summaries stay whole and long ones
+  are cut to about one summary length (no line is longer than 200 characters unless its title and file name alone
+  are).
+  Only when the titles and file names alone do not fit do the lines from some point on show only their file name
+  (`- file.md`), and only when even those do not fit are the last lines left out. A line in another form (free
+  text, a heading, a link whose brackets do not pair) is cut at a word, to no less than 60 characters (30 in the
+  last resort); on a line with several links the first one is its title part.
+- Whenever anything was cut or left out, the last line of the block says so as an instruction, and only then:
 
 ```
-  - [Topic 38](topic_38.md): word0 word1 word2 word3 [...]
-  - [Topic 39](topic_39.md)
-  - [Topic 40](topic_40.md)
-agent-mirror: to fit the session start output, 39 of 41 lines were cut to at most 60 characters at a word, marked [...]; the last 2 are listed by title only. The full index is /root/agent-mirror-store/memory/demo/MEMORY.md
+  - [Release steps](release_steps.md): tag after the changelog entry, [...]
+  - [Test layout](test_layout.md): unit tests sit next to the module
+  - [Data folder](data_folder.md): raw files are read-only; [...]
+agent-mirror: This copy is shortened (2 of 3 summaries cut at a word, marked [...]). Before starting work, read the full index: /root/agent-mirror-store/memory/demo/MEMORY.md
+=== END agent-mirror memory index: project demo [1f0c2a9e] ===
 ```
 
 - An index over Claude Code's loader limits (25,000 bytes or 200 lines) gets one more line after the first: the
   harness would cut it, and the printed copy is shortened to fit instead.
 - The step log records one step per project, `memory index (NAME)`, with `printed_bytes`, `lines_shortened`,
-  `lines_by_title` and `lines_not_shown`; `probe` shows them. The step never fails the session.
+  `summaries_cut`, `lines_by_title` (title and file name only), `lines_by_file_name` and `lines_not_shown`; `probe`
+  shows them. The step never fails the session.
 - To turn it off: `session-start --no-memory-index`, or in store.json `{"cloud": {"print_memory_index": false}}`
   for every cloud session. Neither is required.
 

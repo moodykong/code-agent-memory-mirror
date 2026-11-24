@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.5.12
+
+The printed memory index keeps every file name.
+
+- **The defect.** In the first real cloud session on 0.5.11 the index block reached the model, but an 87-line
+  index of about 17,000 bytes had every line cut to 60 characters, and the cut fell inside the markdown link, so
+  most lines lost their file name (`- [Some title](some_file [...]`). The file name is what the model needs to
+  open a memory, and that block was its only index.
+- **A line is never cut inside its `[Title](file.md)` part.** The smallest form of `- [Title](file.md): summary` is
+  the complete `- [Title](file.md)`; only the summary is cut, at a word, marked ` [...]`, down to nothing.
+- **Room is shared by need, not by one per-line limit.** Every line first gets its title and file name; what is left
+  goes to the summaries by water-filling, so short summaries stay whole and long ones are cut to about one summary
+  length (no line is longer than 200 characters unless its title and file name alone are). Only when the titles and
+  file names alone do not fit do the lines from some point on show only their file name (`- file.md`), and only
+  when even those do not fit are the last lines left out, counted. Lines in another form (free text, headings, links
+  whose brackets do not pair) are cut at a word as before; the first link of a line with several is its title part.
+- **An instruction when anything was shortened.** The block's last line then reads, for example, "agent-mirror: This
+  copy is shortened (76 of 87 summaries cut at a word, marked [...]). Before starting work, read the full index:
+  <path>". Nothing was shortened: no such line. Its room is the length of that line, not of its longest form.
+- **The index outranks the box listing.** At a cloud session start the box listing now gives up its room, down to
+  its pointer line, when the index needs it for complete titles and file names; the summaries come after the box
+  listing. The timing line gets the room its steps need (at most 600 characters) instead of a fixed 600, and the
+  box pointer line is shorter. With these, the 87-line index above prints with every title and file name in a
+  session with a box listing (a test checks that shape).
+- The step `memory index (NAME)` also records `summaries_cut` and `lines_by_file_name`.
+
+Nothing to do for an existing cloud environment beyond pinning 0.5.12 in `store.json`: the next session start uses it.
+
 ## 0.5.11
 
 The memory index on cloud machines.

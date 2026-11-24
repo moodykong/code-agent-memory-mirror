@@ -33,13 +33,19 @@ lines start at the left edge with three "=" and carry a token made from the inde
 always indented and never holds three "=" in a row, so no text in the index can close the block early. Control
 characters are replaced with spaces, and values of environment variables whose names look secret with ***.
 
-Fitting a block to its budget is deterministic: every index line is kept and cut to a per-line limit at a word
-boundary, marked " [...]" (200 characters, then lower limits while the block does not fit); as a last resort the
-lines from some point on are listed by title only, and only when even the titles do not fit are the last ones left
-out. The block's note always says how many lines were shortened, listed by title only or left out, and that the full
-index is at its path. A block whose share of the budget has no room for a single line (many projects in one
-session) is replaced by one line naming the index file, and by nothing when even that line does not fit (the path
-line printed before it names the file).
+Fitting a block to its budget is deterministic, and a line is never cut inside its `[Title](file.md)` part: the file
+name is what the model needs to open a memory. Each line `- [Title](file.md): summary` has a smallest form, the
+complete `- [Title](file.md)`, and only its summary is cut, at a word, marked " [...]", down to nothing. Room is
+shared by need: every line first gets its title and file name, then what is left goes to the summaries by
+water-filling (a short summary stays whole, long ones are cut to one common summary length; no line is longer than
+LINE_MAX characters unless its title and file name alone are). Only when the titles and file names alone do not
+fit, the lines from some point on show only their file name (`- file.md`), and only when even those do not fit are
+the last lines left out. A line in another form (free text, a heading, a link with brackets that do not pair) is cut
+at a word, to no less than FREE_MIN characters, or FREE_SMALL in the last resort; the first link of a line with
+several is its title part. Whenever anything was cut or left out, the block's last line before its end says what,
+as an instruction: "This copy is shortened (...). Before starting work, read the full index: <path>". A block whose
+share of the budget has no room for a single line (many projects in one session) is replaced by one line naming
+the index file, and by nothing when even that line does not fit (the path line printed before it names the file).
 """
 
 import hashlib
@@ -54,8 +60,10 @@ LOADER_MAX_BYTES = 25000  # Claude Code loads at most this much of MEMORY.md ("2
 LOADER_MAX_LINES = 200  # and at most this many lines (documented)
 HOOK_OUTPUT_CAP = 10000  # characters of a hook's plain stdout Claude Code adds to the context (documented)
 HOOK_OUTPUT_BUDGET = 9000  # characters for everything a cloud session-start prints, below the cap
-LINE_LIMITS = (200, 160, 120, 100, 80, 60)  # per-line limits, tried in this order
-TITLE_LIMIT = 60  # an index line listed by title only
+LINE_MAX = 200  # no printed index line is longer, unless its `- [Title](file.md)` part alone is
+SUMMARY_MIN = 12  # a cut summary keeps at least this many characters besides the marker, or is dropped
+FREE_MIN = 60  # a line in another form keeps at least this many characters
+FREE_SMALL = 30  # ... and this many in the last resort, where linked lines show only their file name
 MARK = " [...]"  # where a line was cut
 INDENT = "  "
 TOKEN_CHARS = 8
@@ -196,19 +204,44 @@ def shorten(text, limit):
     return cut.rstrip() + MARK
 
 
-def title_form(line):
-    """The shortest form that still names the memory: `- [Title](file.md)`, never longer than the cut line."""
-    cut = shorten(line, LINE_LIMITS[-1])
+def parts(line):
+    """(head, rest, file form) of a `- [Title](file.md): summary` line, or None for a line in another form. head is
+    the line up to the end of its first link, rest the summary after it, file form `- file.md`."""
     m = LINK_RX.match(line)
     if not m:
-        return shorten(line, TITLE_LIMIT) if len(shorten(line, TITLE_LIMIT)) < len(cut) else cut
-    target = m.group(2)
-    room = TITLE_LIMIT - len(target) - len("- []()")
-    if room < 8:
-        form = shorten("- [%s](%s)" % (m.group(1).strip(), target), TITLE_LIMIT)
-    else:
-        form = "- [%s](%s)" % (shorten(" ".join(m.group(1).split()), room), target)
-    return form if len(form) < len(cut) else cut
+        return None
+    head, target = line[: m.end()], m.group(2)
+    small = "- %s" % target if target else shorten(head, FREE_SMALL)
+    return head, line[m.end() :], small
+
+
+class Line:
+    """One index line and the forms it can be printed in."""
+
+    def __init__(self, text):
+        self.text = text
+        p = parts(text)
+        self.linked = p is not None
+        if p:
+            self.head, self.rest, self.small = p
+            low = len(self.head)
+        else:
+            self.head, self.rest = shorten(text, FREE_MIN), ""
+            self.small = shorten(text, FREE_SMALL)
+            low = len(self.head)
+        self.low = low  # the smallest allocation of the first tier: the complete title and file name
+        self.high = max(low, min(len(text), LINE_MAX))  # what it gets when room is plentiful
+
+    def form(self, room):
+        """The line in at most `room` characters (room >= self.low)."""
+        if len(self.text) <= room:
+            return self.text
+        if not self.linked:
+            return shorten(self.text, room)
+        left = room - len(self.head)
+        if left >= len(MARK) + SUMMARY_MIN and self.rest.strip():
+            return self.head + shorten(self.rest, left)
+        return self.head
 
 
 def cost(lines):
@@ -216,56 +249,84 @@ def cost(lines):
     return sum(len(INDENT) + len(x) + 1 for x in lines)
 
 
+def counts(items, shown, small=0, hidden=0):
+    """The stats of a fit: shortened (lines of the first tier that differ), summaries_cut, titled (a linked line
+    printed as its title and file name only), by_file, hidden."""
+    first = len(shown) - small
+    summaries = titled = free = 0
+    for line, form in zip(items[:first], shown[:first]):
+        if form == line.text:
+            continue
+        if line.linked:
+            summaries += 1
+            titled += 1 if form == line.head else 0
+        else:
+            free += 1
+    return {
+        "shortened": summaries + free,
+        "summaries_cut": summaries,
+        "free_cut": free,
+        "titled": titled,
+        "by_file": small,
+        "hidden": hidden,
+        "summaries": sum(1 for x in items if x.linked and x.rest.strip()),
+    }
+
+
 def fit(lines, room):
-    """(shown lines, stats) for index lines in `room` characters. stats: limit, shortened, titled, hidden."""
-    n = len(lines)
-    for limit in LINE_LIMITS:
-        shown = [shorten(x, limit) for x in lines]
-        if cost(shown) <= room:
-            changed = sum(1 for a, b in zip(shown, lines) if a != b)
-            return shown, {"limit": limit, "shortened": changed, "titled": 0, "hidden": 0}
-    limit = LINE_LIMITS[-1]
-    full = [shorten(x, limit) for x in lines]
-    titles = [title_form(x) for x in lines]
-    head = [0]
-    for x in full:
-        head.append(head[-1] + cost([x]))
+    """(shown lines, stats) for index lines in `room` characters (see the module doc for the order)."""
+    items = [Line(x) for x in lines]
+    n = len(items)
+    if cost([x.head for x in items]) <= room:
+        # water-filling over the summaries: the largest common level such that every line gets its title and file
+        # name plus min(its summary, level)
+        lo, hi = 0, max([x.high - x.low for x in items] or [0])
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if sum(len(INDENT) + x.low + min(x.high - x.low, mid) + 1 for x in items) <= room:
+                lo = mid
+            else:
+                hi = mid - 1
+        shown = [x.form(x.low + min(x.high - x.low, lo)) for x in items]
+        return shown, counts(items, shown)
+    heads = [x.form(x.low) for x in items]
+    smalls = [x.small for x in items]
+    head_sum = [0]
+    for x in heads:
+        head_sum.append(head_sum[-1] + cost([x]))
     tail = [0] * (n + 1)
     for i in range(n - 1, -1, -1):
-        tail[i] = tail[i + 1] + cost([titles[i]])
-    for k in range(n, -1, -1):  # the first k lines cut, the rest by title (each title is at most its cut line)
-        if head[k] + tail[k] <= room:
-            changed = sum(1 for a, b in zip(full[:k], lines[:k]) if a != b)
-            return full[:k] + titles[k:], {"limit": limit, "shortened": changed, "titled": n - k, "hidden": 0}
+        tail[i] = tail[i + 1] + cost([smalls[i]])
+    for k in range(n, -1, -1):  # the first k lines with title and file name, the rest by file name only
+        if head_sum[k] + tail[k] <= room:
+            shown = heads[:k] + smalls[k:]
+            return shown, counts(items, shown, small=n - k)
     shown, used = [], 0
-    for t in titles:
-        if used + cost([t]) > room:
+    for x in smalls:
+        if used + cost([x]) > room:
             break
-        shown.append(t)
-        used += cost([t])
-    return shown, {"limit": limit, "shortened": 0, "titled": len(shown), "hidden": n - len(shown)}
+        shown.append(x)
+        used += cost([x])
+    return shown, counts(items, shown, small=len(shown), hidden=n - len(shown))
 
 
-def note_line(stats, total, path):
-    """The line that says what was shortened and where the full index is; None when nothing was."""
-    if not (stats["shortened"] or stats["titled"] or stats["hidden"]):
-        return None
-    parts = []
-    if stats["shortened"]:
-        parts.append(
-            "%d of %d lines were cut to at most %d characters at a word, marked%s"
-            % (stats["shortened"], total, stats["limit"], MARK)
-        )
-    if stats["titled"]:
-        which = "first" if stats["hidden"] else "last"
-        parts.append(
-            "the %s %d %s listed by title only" % (which, stats["titled"], "is" if stats["titled"] == 1 else "are")
-        )
+def note_line(stats, path):
+    """The instruction printed when anything was cut or left out; None when nothing was."""
+    found = []
+    if stats["summaries_cut"]:
+        found.append("%d of %d summaries cut at a word, marked%s" % (stats["summaries_cut"], stats["summaries"], MARK))
+    if stats["free_cut"]:
+        found.append("%d other line%s cut" % (stats["free_cut"], "" if stats["free_cut"] == 1 else "s"))
+    if stats["by_file"]:
+        found.append("%d line%s showing only the file name" % (stats["by_file"], "" if stats["by_file"] == 1 else "s"))
     if stats["hidden"]:
-        parts.append(
-            "the last %d %s not listed here" % (stats["hidden"], "line is" if stats["hidden"] == 1 else "lines are")
-        )
-    return "agent-mirror: to fit the session start output, %s. The full index is %s" % ("; ".join(parts), path)
+        found.append("the last %d line%s not listed" % (stats["hidden"], "" if stats["hidden"] == 1 else "s"))
+    if not found:
+        return None
+    return "agent-mirror: This copy is shortened (%s). Before starting work, read the full index: %s" % (
+        "; ".join(found),
+        path,
+    )
 
 
 def block_token(project, path, text):
@@ -276,8 +337,9 @@ def block_token(project, path, text):
 def render_block(project, path, budget, env=None):
     """(printed lines, stats) for one project's index within `budget` characters, or (None, reason).
 
-    stats: lines (index lines), shortened, titled, hidden, limit, chars and bytes of the block, over (the loader
-    limits)."""
+    stats: lines (index lines), shortened, summaries_cut, free_cut, titled, by_file, hidden, chars and bytes of the
+    block, over (the loader limits), need (characters to print it with no cut but LINE_MAX) and least (characters
+    to print every line with its complete title and file name)."""
     data, text = read_index(path)
     if data is None:
         return None, "no index"
@@ -301,22 +363,31 @@ def render_block(project, path, budget, env=None):
             "agent-mirror: this index has %s, over %s, so Claude Code would cut it; the copy printed here is shortened "
             "to fit instead" % (size_text(info), LIMITS_TEXT)
         )
-    # the note's room is kept only when a note is needed, and then for its longest form, so the fit never depends
-    # on the note's own length
+    # the note's room is kept only when a note is needed: its length for the fit it describes (a few rounds, as
+    # less room can mean a longer note), else its longest form, so the fit never depends on the note itself
     n = len(raw)
-    worst = max(  # lines are cut and listed by title, or listed by title and left out, never all three
-        note_line({"limit": LINE_LIMITS[0], "shortened": n, "titled": n, "hidden": 0}, n, path),
-        note_line({"limit": LINE_LIMITS[0], "shortened": 0, "titled": n, "hidden": n}, n, path),
-        key=len,
-    )
+    worst = note_line({"summaries_cut": n, "summaries": n, "free_cut": n, "by_file": n, "hidden": n}, path)
     fixed = sum(len(x) + 1 for x in [begin, end] + ([cut] if cut else []))
-    full = [shorten(x, LINE_LIMITS[0]) for x in content]
-    need = fixed + cost(full) + (len(worst) + 1 if full != content else 0)
+    items = [Line(x) for x in content]
+
+    def with_note(forms):
+        note = note_line(counts(items, forms), path)
+        return fixed + cost(forms) + (len(note) + 1 if note else 0)
+
+    need = with_note([x.form(x.high) for x in items])
+    least = with_note([x.form(x.low) for x in items])
     shown, stats = fit(content, budget - fixed)
-    if stats["shortened"] or stats["titled"] or stats["hidden"]:
+    reserve = 0
+    for _ in range(4):
+        note = note_line(stats, path)
+        if note is None or len(note) + 1 <= reserve:
+            break
+        reserve = len(note) + 1
+        shown, stats = fit(content, budget - fixed - reserve)
+    else:
         shown, stats = fit(content, budget - fixed - len(worst) - 1)
     if shown:
-        note = note_line(stats, len(raw), path)
+        note = note_line(stats, path)
         lines = [begin] + ([cut] if cut else []) + [INDENT + x for x in shown] + ([note] if note else []) + [end]
     else:  # not even one title fits (many projects in one session): one line instead of an empty block
         lines = [
@@ -333,15 +404,16 @@ def render_block(project, path, budget, env=None):
         bytes=len(printed.encode("utf-8")),
         over=bool(info and info["over"]),
         need=need,
+        least=least,
     )
     return lines, stats
 
 
-def block_need(project, path, env=None):
-    """Characters the block needs to show every line at the first per-line limit (with room for its note when a
-    line is cut), or 0 when there is no block."""
+def block_need(project, path, env=None, key="need"):
+    """Characters the block needs to show every line whole up to LINE_MAX (key "need"), or with its complete title
+    and file name (key "least"), with room for its note when a line is cut; 0 when there is no block."""
     lines, stats = render_block(project, path, 0, env)
-    return stats["need"] if lines is not None else 0
+    return stats[key] if lines is not None else 0
 
 
 def allocate(needs, total):
@@ -371,13 +443,13 @@ def enabled(store):
     return True, None
 
 
-def needed(store, names, args):
-    """Characters the blocks of these projects need to be shown whole (0 when none would be printed)."""
+def needed(store, names, args, key="need"):
+    """Characters the blocks of these projects need (block_need; 0 when none would be printed)."""
     try:
         on, _ = enabled(store)
         if not on or getattr(args, "no_memory_index", False) or args.dry_run:
             return 0
-        return sum(block_need(p, index_path(store, p)) for p in names)
+        return sum(block_need(p, index_path(store, p), key=key) for p in names)
     except Exception:  # noqa: BLE001 (print_blocks reports the problem)
         return 0
 
@@ -425,6 +497,8 @@ def _print_blocks(store, names, args, log, budget):
             st.extra.update(
                 printed_bytes=stats["bytes"],
                 lines_shortened=stats["shortened"],
+                summaries_cut=stats["summaries_cut"],
                 lines_by_title=stats["titled"],
+                lines_by_file_name=stats["by_file"],
                 lines_not_shown=stats["hidden"],
             )

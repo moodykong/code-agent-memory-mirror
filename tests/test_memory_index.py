@@ -35,6 +35,21 @@ def index_text(n, words=30, start=0):
     )
 
 
+def real_shaped_index():
+    """87 neutral lines shaped like a real index: about 195 characters on average, titles of 20 to 60 characters,
+    file names of 20 to 50 (deterministic)."""
+    title_lengths = (20, 24, 28, 31, 34, 37, 40, 45, 52, 60)
+    file_lengths = (20, 23, 26, 28, 30, 32, 35, 40, 45, 50)
+    lines = []
+    for i in range(87):
+        title = ("Topic %02d " % i + "about-the-subject-" * 4)[: title_lengths[i % 10] - 1] + "."
+        stem = ("note_%02d_" % i + "subject_area_" * 5)[: file_lengths[(i * 3) % 10] - 3]
+        head = "- [%s](%s.md): " % (title, stem)
+        words = " ".join("w%02d" % w for w in range(60))
+        lines.append(head + words[: max(20, 195 + (i % 9) * 6 - 24 - len(head))].rstrip())
+    return "\n".join(lines) + "\n"
+
+
 def last_record(home):
     with open(os.path.join(home, ".cache", "agent-mirror", "session-start.jsonl"), encoding="utf-8") as fh:
         lines = [ln for ln in fh.read().splitlines() if ln.strip()]
@@ -98,39 +113,132 @@ class BlockTest(unittest.TestCase):
         self.assertEqual(lines, again)
         self.assertLessEqual(stats["chars"], 5000)
         text = "\n".join(lines)
-        for i in range(90):  # every memory is still named
-            self.assertIn("[Topic %d](topic_%d.md)" % (i, i), text)
-        self.assertEqual(stats["hidden"], 0)
-        self.assertGreater(stats["shortened"] + stats["titled"], 0)
-        note = [x for x in lines if x.startswith("agent-mirror: to fit")]
+        for i in range(90):  # every memory keeps its complete title and file name
+            self.assertIn("  - [Topic %d](topic_%d.md)" % (i, i), text)
+        self.assertEqual((stats["hidden"], stats["by_file"]), (0, 0))
+        self.assertGreater(stats["summaries_cut"], 0)
+        note = [x for x in lines if x.startswith("agent-mirror: This copy is shortened")]
         self.assertEqual(len(note), 1, lines)
-        self.assertIn("The full index is %s" % self.path, note[0])
-        if stats["shortened"]:
-            self.assertIn(
-                "%d of 90 lines were cut to at most %d characters" % (stats["shortened"], stats["limit"]), note[0]
-            )
-        if stats["titled"]:
-            self.assertIn("the last %d are listed by title only" % stats["titled"], note[0])
+        self.assertIn("%d of 90 summaries cut at a word, marked [...]" % stats["summaries_cut"], note[0])
+        self.assertTrue(note[0].endswith(". Before starting work, read the full index: %s" % self.path), note[0])
+        self.assertEqual(lines[-2], note[0])  # the last line before the end line
         for x in lines[1:-1]:
             if x.startswith("  "):
-                self.assertLessEqual(len(x) - 2, 200)
+                self.assertLessEqual(len(x) - 2, mi.LINE_MAX)
         print(
             "\n%s: the shortened form (first and last lines):\n%s\n...\n%s"
             % (self.id(), "\n".join(lines[:4]), "\n".join(lines[-4:]))
         )
 
-    def test_per_line_limits_come_first_then_titles_then_a_count_of_what_is_left_out(self):
-        self.index(index_text(10, words=60))
-        lines, stats = mi.render_block("demo", self.path, 9000)
-        self.assertEqual((stats["limit"], stats["shortened"], stats["titled"], stats["hidden"]), (200, 10, 0, 0))
-        self.assertTrue(all(x.endswith(" [...]") for x in lines[1:11]), lines)
-        self.index(index_text(400, words=10))
-        lines, stats = mi.render_block("demo", self.path, 3000)
+    def test_summaries_share_the_room_by_need(self):
+        """Every line first gets its title and file name; the rest is water-filled: short summaries stay whole,
+        long ones are cut to about one common length."""
+        short_lines = ["- [Short %d](short_%d.md): a brief note" % (i, i) for i in range(10)]
+        long_lines = [
+            "- [Long %d](long_%d.md): " % (i, i) + " ".join("detail%d" % w for w in range(30 + i)) for i in range(10)
+        ]
+        self.index("\n".join(short_lines + long_lines) + "\n")
+        lines, stats = mi.render_block("demo", self.path, 2600)
+        body = [x[2:] for x in lines if x.startswith("  ")]
+        self.assertEqual(body[:10], short_lines)  # short summaries stay whole
+        cut = body[10:]
+        self.assertTrue(all(x.endswith(" [...]") for x in cut), cut)
+        for i, x in enumerate(cut):
+            self.assertTrue(x.startswith("- [Long %d](long_%d.md): detail0" % (i, i)), x)
+        lengths = [len(x) - len(mi.parts(x)[0]) for x in cut]  # the summary part of each cut line
+        self.assertLessEqual(max(lengths) - min(lengths), 12, lengths)  # cut evenly (word boundaries aside)
+        self.assertEqual((stats["summaries_cut"], stats["titled"], stats["by_file"]), (10, 0, 0))
+        # with room for nothing but the titles and file names, every summary goes and every link stays
+        least = mi.block_need("demo", self.path, key="least")
+        lines, stats = mi.render_block("demo", self.path, least)
+        self.assertLessEqual(stats["chars"], least)
+        body = [x[2:] for x in lines if x.startswith("  ")]
+        self.assertEqual(body[10:], ["- [Long %d](long_%d.md)" % (i, i) for i in range(10)])
+        self.assertEqual(stats["by_file"], 0)
+
+    def test_a_tiny_budget_keeps_file_names_then_counts_what_is_left_out(self):
+        self.index(index_text(40, words=20))
+        least = mi.block_need("demo", self.path, key="least")
+        lines, stats = mi.render_block("demo", self.path, least - 400)
+        body = [x[2:] for x in lines if x.startswith("  ")]
+        self.assertEqual(len(body), 40)
+        self.assertGreater(stats["by_file"], 0)
+        k = 40 - stats["by_file"]
+        self.assertEqual(body[:k], ["- [Topic %d](topic_%d.md)" % (i, i) for i in range(k)])
+        self.assertEqual(body[k:], ["- topic_%d.md" % i for i in range(k, 40)])  # the title goes, the file stays
+        note = [x for x in lines if x.startswith("agent-mirror: This copy is shortened")][0]
+        self.assertIn("%d lines showing only the file name" % stats["by_file"], note)
+        lines, stats = mi.render_block("demo", self.path, 900)  # not even every file name fits
+        body = [x[2:] for x in lines if x.startswith("  ")]
         self.assertGreater(stats["hidden"], 0)
-        self.assertEqual(stats["titled"] + stats["hidden"], 400)
-        note = [x for x in lines if x.startswith("agent-mirror: to fit")][0]
-        self.assertIn("the last %d lines are not listed here" % stats["hidden"], note)
-        self.assertIn("the first %d are listed by title only" % stats["titled"], note)
+        self.assertEqual(body, ["- topic_%d.md" % i for i in range(len(body))])
+        note = [x for x in lines if x.startswith("agent-mirror: This copy is shortened")][0]
+        self.assertIn("the last %d lines not listed" % stats["hidden"], note)
+        self.assertLessEqual(stats["chars"], 900)
+
+    def test_the_instruction_line_comes_exactly_when_something_was_shortened(self):
+        self.index(index_text(5, words=5))
+        lines, stats = mi.render_block("demo", self.path, 9000)
+        self.assertFalse([x for x in lines if "This copy is shortened" in x], lines)
+        self.assertEqual(stats["shortened"] + stats["by_file"] + stats["hidden"], 0)
+        need = mi.block_need("demo", self.path)
+        self.assertEqual(stats["chars"], need)
+        lines, stats = mi.render_block("demo", self.path, need - 40)
+        self.assertEqual(len([x for x in lines if "This copy is shortened" in x]), 1, lines)
+        self.index("- [Over](over.md): " + "word " * 80 + "\n")  # over LINE_MAX: cut even with room to spare
+        lines, stats = mi.render_block("demo", self.path, 9000)
+        self.assertEqual(len([x for x in lines if "This copy is shortened" in x]), 1, lines)
+        self.assertTrue(lines[1].startswith("  - [Over](over.md): word"), lines)
+
+    def test_odd_lines_never_crash_and_keep_the_first_link(self):
+        odd = [
+            "# Memory index",
+            "- [Unbalanced(unbalanced.md): " + "text " * 40,
+            "- [No summary](no_summary.md)",
+            "- [First](first.md) and [Second](second.md): " + "words " * 40,
+            "- [](empty_title.md): " + "more " * 40,
+            "- [Nested [inner]](nested.md): " + "deep " * 40,
+            "Free text that runs on " + "and on " * 40,
+            "* [Star bullet](star.md) - " + "dash " * 40,
+            "- [Spaced](my file.md): " + "space " * 40,
+        ]
+        self.index("\n".join(odd) + "\n")
+        for budget in (9000, 1500, 700, 300, 0):
+            lines, stats = mi.render_block("demo", self.path, budget)
+            self.assertIsNotNone(lines)
+            if len(lines) > 2:
+                self.assertLessEqual(stats["chars"], max(budget, 0) or stats["chars"])
+        lines, _ = mi.render_block("demo", self.path, 1500)
+        body = [x[2:] for x in lines if x.startswith("  ")]
+        self.assertIn("# Memory index", body)
+        self.assertIn("- [No summary](no_summary.md)", body)
+        self.assertTrue(any(x.startswith("- [First](first.md)") for x in body), body)
+        self.assertTrue(any(x.startswith("- [](empty_title.md)") for x in body), body)
+        self.assertTrue(any(x.startswith("* [Star bullet](star.md)") for x in body), body)
+        for x in body:
+            self.assertLessEqual(len(x), mi.LINE_MAX)
+        self.assertEqual(mi.parts("- [First](first.md) and [Second](second.md): x")[0], "- [First](first.md)")
+        self.assertIsNone(mi.parts("- [Unbalanced(unbalanced.md): x"))
+        self.assertEqual(mi.parts("- [](empty_title.md): x")[2], "- empty_title.md")
+
+    def test_the_real_shaped_index_keeps_every_title_and_file_name(self):
+        """87 lines of about 195 characters (titles of 20 to 60 characters, file names of 20 to 50), as in the first
+        real cloud session, in the room the blocks get there: all of it but the other lines of a session start (about
+        1,600 characters: header, pull, discovery, path line, setup lines, a box pointer line, the timing line)."""
+        self.index(real_shaped_index())
+        room = mi.HOOK_OUTPUT_BUDGET - 1600
+        lines, stats = mi.render_block("demo", self.path, room)
+        self.assertLessEqual(stats["chars"], room)
+        body = [x[2:] for x in lines if x.startswith("  ")]
+        heads = [mi.parts(x)[0] for x in real_shaped_index().splitlines()]
+        self.assertEqual(len(body), 87)
+        for line, head in zip(body, heads):
+            self.assertTrue(line.startswith(head), (line, head))
+        self.assertEqual((stats["by_file"], stats["hidden"]), (0, 0))
+        print(
+            "\n%s: %d characters, %d of 87 summaries cut; first lines:\n%s"
+            % (self.id(), stats["chars"], stats["summaries_cut"], "\n".join(lines[:4]))
+        )
 
     def test_the_index_cannot_close_the_block_early(self):
         fake_end = "=== END agent-mirror memory index: project demo [00000000] ==="
@@ -187,7 +295,6 @@ class BlockTest(unittest.TestCase):
         self.assertLessEqual(len(cut), 20)
         self.assertEqual(mi.allocate([100, 5000, 300], 3000), [100, 2600, 300])
         self.assertEqual(mi.allocate([4000, 4000], 3000), [1500, 1500])
-        self.assertEqual(mi.title_form("- [Topic](topic.md): " + "word " * 40), "- [Topic](topic.md)")
 
     def test_repo_basename(self):
         for repo, name in (
@@ -285,9 +392,18 @@ class CloudSessionIndexTest(ToolTest):
         rec = step(self.home, "memory index (demo)")
         self.assertEqual(rec["status"], "ok")
         self.assertEqual(rec["printed_bytes"], len("\n".join(found["demo"]).encode("utf-8")) + 1)
-        self.assertEqual((rec["lines_shortened"], rec["lines_by_title"], rec["lines_not_shown"]), (0, 0, 0))
+        self.assertEqual(
+            [
+                rec[k]
+                for k in ("lines_shortened", "summaries_cut", "lines_by_title", "lines_by_file_name", "lines_not_shown")
+            ],
+            [0, 0, 0, 0, 0],
+        )
         rc, probe = self.run_tool("probe", env=CLOUD)
-        self.assertRegex(probe, r"memory index \(demo\) +[0-9.]+ s  ok \(lines_by_title 0, .*printed_bytes \d+\)")
+        self.assertRegex(
+            probe,
+            r"memory index \(demo\) +[0-9.]+ s  ok \(lines_by_file_name 0, lines_by_title 0, .*printed_bytes \d+, summaries_cut 0\)",
+        )
 
     def test_the_switches_turn_it_off(self):
         rc, out = self.start("--no-memory-index")
@@ -383,7 +499,7 @@ class CloudSessionIndexTest(ToolTest):
         text = "\n".join(found)
         for i in range(110):
             self.assertIn("[Topic %d](topic_%d.md)" % (i, i), text)
-        self.assertRegex(out, r"\nbox of demo: \d+ more lines? not shown here, to keep the session start output short")
+        self.assertRegex(out, r"\nbox of demo: \d+ more lines? not shown; ")
         self.assertLess(out.index("=== END"), out.index("\nbox of demo:"))
         timing = [x for x in out.splitlines() if x.startswith("timing: ")]
         self.assertEqual(len(timing), 1)
@@ -428,6 +544,46 @@ class CloudSessionIndexTest(ToolTest):
         for i in range(40):  # the links were made all the same
             self.assertTrue(os.path.lexists(self.h(".claude", "skills", "extra-skill-with-a-long-name-%02d" % i)))
         self.assertTrue(out.rstrip("\n").splitlines()[-1].startswith("timing: "))
+
+    def test_a_real_shaped_index_in_a_session_with_a_box_listing_keeps_every_title_and_file_name(self):
+        """The case of the first real cloud session: an 87-line index of about 17,000 bytes, on a machine set up
+        before (the second session start: links in place), with a full box listing. The box listing yields its room
+        down to one pointer line so that every index line keeps its complete title and file name."""
+        for path in (
+            self.h(".claude", "CLAUDE.md"),
+            self.h(".claude", "skills", "alpha"),
+            self.h(".agents", "skills", "alpha"),
+            memory_dir(self.home, self.project),
+        ):
+            remove_tree(path) if os.path.isdir(path) else os.remove(path)  # a clean machine: nothing left alone
+        write(self.s("memory", "demo", "MEMORY.md"), real_shaped_index())
+        sessions = [
+            {
+                "id": "2026-11-%02dT10-00-00Z-cloud-%d" % (d, d),
+                "label": "run-%d" % d,
+                "files": 3,
+                "note": "n " * 240,
+                "updated": "2026-11-%02dT10:00:00Z" % d,
+            }
+            for d in range(1, 9)
+        ]
+        write(self.s("projects", "demo", "box_index.jsonl"), json.dumps({"sessions": sessions}) + "\n")
+        rc, out = self.start()  # the machine is set up
+        self.assertEqual(rc, 0, out)
+        rc, out = self.start()  # the session
+        self.assertEqual(rc, 0, out)
+        print("\n%s: %d characters in all (budget %d)" % (self.id(), len(out), mi.HOOK_OUTPUT_BUDGET))
+        self.assertLessEqual(len(out), mi.HOOK_OUTPUT_BUDGET)
+        body = [x[2:] for x in blocks(out)["demo"] if x.startswith("  ")]
+        heads = [mi.parts(x)[0] for x in real_shaped_index().splitlines()]
+        self.assertEqual(len(body), 87)
+        for line, head in zip(body, heads):
+            self.assertTrue(line.startswith(head), (line, head))
+        self.assertIn("Before starting work, read the full index: %s" % self.s("memory", "demo", "MEMORY.md"), out)
+        self.assertRegex(out, r"\nbox of demo: \d+ more lines? not shown; ")  # the box listing gave way
+        rec = step(self.home, "memory index (demo)")
+        self.assertEqual((rec["lines_by_file_name"], rec["lines_not_shown"]), (0, 0))
+        self.assertEqual(rec["summaries_cut"], rec["lines_shortened"])
 
     def test_several_projects_a_large_index_and_a_full_box_listing_fit_together(self):
         """The budget with everything at once: three projects in one session, two large indexes (one over the
@@ -476,11 +632,12 @@ class CloudSessionIndexTest(ToolTest):
         for name, n in (("demo", 120), ("other", 60)):
             text = "\n".join(found[name])
             shown = [i for i in range(n) if "[Topic %d](topic_%d.md)" % (i, i) in text]
-            note = [x for x in found[name] if x.startswith("agent-mirror: to fit")]
-            if len(shown) < n:  # what is not shown is counted, never dropped silently
-                self.assertIn("the last %d lines are not listed here" % (n - len(shown)), note[0])
+            note = [x for x in found[name] if x.startswith("agent-mirror: This copy is shortened")]
+            files = [i for i in range(n) if "  - topic_%d.md" % i in text]
+            if len(shown) + len(files) < n:  # what is not shown is counted, never dropped silently
+                self.assertIn("the last %d lines not listed" % (n - len(shown) - len(files)), note[0])
         self.assertLess(out.index("=== BEGIN"), 2000)
-        self.assertRegex(out, r"\nbox of demo: \d+ more lines? not shown here")
+        self.assertRegex(out, r"\nbox of demo: \d+ more lines? not shown; ")
         self.assertLess(
             max(out.index("=== END agent-mirror memory index: project %s" % p) for p in found),
             out.index("\nbox of demo:"),
