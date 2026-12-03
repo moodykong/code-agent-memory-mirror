@@ -59,13 +59,23 @@ on the store remote, where `<id>` is a short hash kept in the clone's `.git` fol
 machine. It never pushes to the main branch. (The only forced push agent-mirror ever makes is to the
 machine's own inbox branch, after `session-start` rebased its unpushed commits onto a newer main.)
 
+When that rebase conflicts (main holds an apply's copy of a file the clone wrote more than once, say),
+`session-start` aborts it and, since 0.5.14, puts the clone's changes in one commit on top of main
+instead: the clone's latest version of each file it changed, except where main changed a memory file itself
+(not merely holds a version the clone wrote). There main's version stays and the clone's is saved next to
+it as `<stem>.from-<branch>.md`; `MEMORY.md` is union-merged. A conflict outside `memory/`, or uncommitted
+changes in the clone, leave the clone as it was and the session uses its local copy.
+
 On a developer machine, after the normal pull, `agent-mirror sync` fetches every `inbox/*` branch and:
 
 - applies changes under `memory/` to main: a new file is added; a changed file is taken when main has not
   changed it since the branch started; `MEMORY.md` indexes are union-merged; when both sides changed the
   same memory file, main's version stays and the branch's version is saved next to it as
   `<stem>.from-<branch>.md` (not added to the index) and reported; a deletion is applied only when main
-  has not changed the file;
+  has not changed the file. An apply copies files onto main outside the branch's history, so a main version
+  that the branch itself wrote (an earlier apply) does not count as main's change: the branch's newer
+  version is taken, and a side file this branch left earlier holding one of its own versions is removed
+  (since 0.5.14);
 - runs the secret scan on what it would apply, and applies nothing from a branch that trips it;
 - NEVER applies changes outside `memory/` (instructions, skills, projects, machine profiles under
   `machines/`, store.json, anything else): they are reported as "held for review" with the branch and

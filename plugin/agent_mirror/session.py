@@ -251,10 +251,17 @@ def pull_store(store, timeout, dry_run):
     if rc != 0:
         if cloud:
             rc_a, gitdir, _ = git(store.root, ["rev-parse", "--absolute-git-dir"], timeout)
-            if rc_a == 0 and any(
-                os.path.isdir(os.path.join(gitdir.strip(), d)) for d in ("rebase-merge", "rebase-apply")
-            ):
+            gitdir = gitdir.strip()
+            if rc_a == 0 and any(os.path.isdir(os.path.join(gitdir, d)) for d in ("rebase-merge", "rebase-apply")):
                 git(store.root, ["rebase", "--abort"], timeout)
+                # a conflict with main's copies of this clone's own memory files: carry the changes over instead
+                from agent_mirror.inbox import carry_onto_upstream
+
+                done, said = carry_onto_upstream(store.root, gitdir, detect_runtime(), timeout)
+                if done:
+                    out("store: the rebase conflicted; %s" % said)
+                    return "ok (carried onto %s)" % up
+                warn("store pull --rebase conflicted and the changes could not be carried over (%s)" % said)
         warn("store pull failed (%s); using the local copy" % short(stderr or "no output"))
         return "failed (using the local copy)"
     out("store: pulled from %s" % up)

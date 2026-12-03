@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.14
+
+Memory a cloud session updates reaches main again.
+
+- **The defect.** An inbox apply copies a branch's memory file onto main as a new commit outside the
+  branch's history. From then on, seen from the branch's merge base, main had "changed" that file, so every
+  later version from the cloud went to `<stem>.from-<branch>.md` and main's copy stayed at the first apply.
+  The cloud clone could not rebase onto main either: its first commit on the file conflicted with main's
+  copy of a later version of its own. Its merge base never moved, so the side file was rewritten at every
+  apply. Seen with a real campaign log: 33 lines on main, 142 in the side file, and a failed store pull at
+  every cloud session start.
+- **The developer apply** treats a main version that the branch itself wrote as no change of main's: the
+  branch's newer version is taken. A side file this branch left earlier that holds one of its own versions is
+  removed when the newer version lands (`removed N side file(s)` in the sync output). A real both-sides
+  change still keeps main's file and writes the side file.
+- **A cloud `session-start` whose rebase conflicts** now puts the clone's changes in one commit on top of
+  main instead of keeping the old base: the clone's latest version of each file it changed, main's version
+  plus a side file where main changed a memory file itself, `MEMORY.md` union-merged. A conflict outside
+  `memory/` or uncommitted changes leave the clone as before (local copy).
+
+What an existing store needs: nothing new. The next developer sync on 0.5.14 replaces main's stale copies and
+removes the side files left by 0.5.13. A cloud session gets the fix at its next start once `tool.ref` in
+`store.json` points at 0.5.14 or later (a store that pins `main` has it as soon as it is released).
+
 ## 0.5.13
 
 Claude Code's own memory in hosted sessions.
