@@ -201,6 +201,115 @@ class InboxTest(InboxBase):
         self.assertTrue(os.path.isfile(os.path.join(cloud, "memory", "demo", "mine.md")))
 
 
+class OwnCopiesTest(InboxBase):
+    """An apply copies a branch's file onto main outside the branch's history; that copy is no conflict.
+
+    Before 0.5.14 every later version of such a file went to a side file forever, and a cloud session start
+    could not rebase onto main again (both seen with a real campaign log).
+    """
+
+    LOG = ("memory", "demo", "campaign.md")
+
+    def cloud_write(self, cloud, text, index_line=None):
+        write(os.path.join(cloud, *self.LOG), text)
+        if index_line:
+            idx = os.path.join(cloud, "memory", "demo", "MEMORY.md")
+            write(idx, read(idx) + index_line)
+        rc, out = self.sync(cloud, "claude-cloud")
+        self.assertEqual(rc, 0, out)
+        return self.inbox_refs()[0][len("refs/heads/inbox/") :]
+
+    def session_start(self, cloud):
+        return self.run_tool(
+            "--store",
+            cloud,
+            "session-start",
+            "--project",
+            "demo",
+            "--project-path",
+            self.project,
+            env={"AGENT_RUNTIME": "claude-cloud"},
+            with_store=False,
+        )
+
+    def test_a_later_version_replaces_main_s_earlier_apply(self):
+        cloud = self.cloud_clone()
+        self.cloud_write(cloud, "day 1\n")
+        self.assertEqual(self.sync(self.dev, "local")[0], 0)
+        self.assertEqual(read(self.s(*self.LOG)), "day 1\n")
+        branch = self.cloud_write(cloud, "day 1\nday 2\n")  # the clone never rebased: same merge base
+        rc, out = self.sync(self.dev, "local")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(read(self.s(*self.LOG)), "day 1\nday 2\n")
+        self.assertNotIn("changed on both sides", out)
+        self.assertFalse(os.path.exists(self.s("memory", "demo", "campaign.from-%s.md" % branch)))
+
+    def test_a_side_file_left_by_an_earlier_apply_is_removed(self):
+        cloud = self.cloud_clone()
+        self.cloud_write(cloud, "day 1\n")
+        self.sync(self.dev, "local")
+        branch = self.cloud_write(cloud, "day 1\nday 2\n")
+        # what agent-mirror 0.5.13 left: main's earlier copy, the branch's newer version beside it
+        side = self.s("memory", "demo", "campaign.from-%s.md" % branch)
+        write(side, "day 1\nday 2\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "a side file from an older apply")
+        self.cloud_write(cloud, "day 1\nday 2\nday 3\n")
+        rc, out = self.sync(self.dev, "local")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(read(self.s(*self.LOG)), "day 1\nday 2\nday 3\n")
+        self.assertFalse(os.path.exists(side))
+        self.assertIn("removed 1 side file(s)", out)
+        self.assertNotIn(
+            "campaign.from-", self.git("--git-dir", self.origin, "ls-tree", "-r", "--name-only", "main", cwd=self.base)
+        )
+
+    def test_cloud_session_start_carries_its_changes_past_main_s_copies(self):
+        cloud = self.cloud_clone()
+        self.cloud_write(cloud, "day 1\n", "- [Campaign](campaign.md): the running log\n")
+        self.cloud_write(cloud, "day 1\nday 2\n")
+        write(self.s("memory", "demo", "later.md"), "later on main\n")
+        write(self.s("memory", "demo", "MEMORY.md"), read(self.s("memory", "demo", "MEMORY.md")) + "- [Later](later.md): dev\n")
+        self.assertEqual(self.sync(self.dev, "local")[0], 0)  # main now holds "day 1\nday 2\n" as its own commit
+        self.cloud_write(cloud, "day 1\nday 2\nday 3\n", "- [Cloud](cloud.md): another\n")
+        rc, out = self.session_start(cloud)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("carried this clone's changes", out)
+        self.assertNotIn("using the local copy", out)
+        self.assertEqual(read(os.path.join(cloud, *self.LOG)), "day 1\nday 2\nday 3\n")
+        self.assertEqual(read(os.path.join(cloud, "memory", "demo", "later.md")), "later on main\n")
+        index = read(os.path.join(cloud, "memory", "demo", "MEMORY.md"))
+        for line in ("[Campaign]", "[Later]", "[Cloud]"):
+            self.assertEqual(index.count(line), 1, index)
+        self.assertEqual(self.git("rev-list", "--count", "@{u}..HEAD", cwd=cloud), "1")
+        self.assertEqual(self.git("rev-list", "--count", "HEAD..@{u}", cwd=cloud), "0")
+        # the next cloud sync and developer sync bring it across with no side file
+        self.assertEqual(self.sync(cloud, "claude-cloud")[0], 0)
+        rc, out = self.sync(self.dev, "local")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(read(self.s(*self.LOG)), "day 1\nday 2\nday 3\n")
+        self.assertNotIn("changed on both sides", out)
+        self.assertEqual(self.inbox_refs(), [])
+
+    def test_cloud_session_start_keeps_main_s_own_change_and_saves_the_clone_s(self):
+        cloud = self.cloud_clone()
+        write(os.path.join(cloud, "memory", "demo", "shared.md"), SHARED_BODY + "cloud 1\n")
+        self.sync(cloud, "claude-cloud")
+        branch = self.cloud_write(cloud, "log\n")
+        write(os.path.join(cloud, "memory", "demo", "shared.md"), SHARED_BODY + "cloud 2\n")
+        self.sync(cloud, "claude-cloud")
+        self.git("--git-dir", self.origin, "update-ref", "-d", "refs/heads/inbox/%s" % branch, cwd=self.base)
+        write(self.s("memory", "demo", "shared.md"), SHARED_BODY + "developer\n")
+        self.assertEqual(self.sync(self.dev, "local")[0], 0)
+        rc, out = self.session_start(cloud)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("changed on both sides", out)
+        self.assertEqual(read(os.path.join(cloud, "memory", "demo", "shared.md")), SHARED_BODY + "developer\n")
+        side = os.path.join(cloud, "memory", "demo", "shared.from-%s.md" % branch)
+        self.assertEqual(read(side), SHARED_BODY + "cloud 2\n")
+        self.assertEqual(read(os.path.join(cloud, *self.LOG)), "log\n")
+
+
 class CloudSetupInputsTest(InboxBase):
     """Cloud setup (`cloud bootstrap`, drift repair) runs env.json, projects/*/cloud and store.json from the
     default branch as root, so a developer sync must never apply them from an inbox branch, by any path."""

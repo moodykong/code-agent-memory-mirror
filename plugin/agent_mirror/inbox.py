@@ -6,7 +6,8 @@ machine's sync then:
 
   - applies changes under memory/ automatically (new files, files main has not touched,
     union-merged MEMORY.md indexes; a both-sides change keeps main's file and saves the
-    branch's version next to it as <stem>.from-<branch>.md),
+    branch's version next to it as <stem>.from-<branch>.md; main holding a version the
+    branch itself wrote, from an earlier apply, is not a change of main's),
   - blocks a branch whose memory changes trip the secret scan,
   - NEVER applies anything outside memory/ (instructions, skills, projects, store.json);
     those are held for `agent-mirror review`,
@@ -26,7 +27,7 @@ import time
 
 from agent_mirror.runtime import CLOUD_RUNTIMES, detect_runtime
 from agent_mirror.platforms import current
-from agent_mirror.util import err, git, out, short, warn
+from agent_mirror.util import err, git, out, run, short, warn
 
 PREFIX = "inbox/"
 ID_FILE = "agent-mirror-machine-id"
@@ -76,6 +77,51 @@ def ident(root, timeout):
     if rc != 0 or not email.strip():
         return ["-c", "user.name=agent-mirror", "-c", "user.email=agent-mirror@localhost"]
     return []
+
+
+def path_versions(root, base, ref, timeout):
+    """{path: set of blob ids}: every version of every path that a commit in base..ref wrote."""
+    args = ["log", "--raw", "--no-abbrev", "--no-renames", "-z", "--format=", "%s..%s" % (base, ref)]
+    rc, text, _ = git(root, args, timeout)
+    found = {}
+    if rc != 0:
+        return found
+    tokens = text.split("\0")
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i].lstrip("\n")
+        i += 1
+        if not tok.startswith(":") or i >= len(tokens):
+            continue
+        fields, path = tok.split(), tokens[i]
+        i += 1
+        if len(fields) >= 4 and fields[3].strip("0"):
+            found.setdefault(path, set()).add(fields[3])
+    return found
+
+
+def tree_entries(root, rev, timeout):
+    """{path: (mode, blob id)} for every file in rev's tree."""
+    rc, text, _ = git(root, ["ls-tree", "-r", "-z", "--full-tree", rev], timeout)
+    found = {}
+    if rc != 0:
+        return found
+    for rec in text.split("\0"):
+        head, sep, path = rec.partition("\t")
+        parts = head.split()
+        if sep and len(parts) == 3:
+            found[path] = (parts[0], parts[2])
+    return found
+
+
+def own_copies(paths, versions, entries):
+    """The paths whose version in `entries` (a tree) is one that `versions` (path_versions of a branch) holds.
+
+    An inbox apply copies a branch's version of a file onto main as a new commit that is not part of the
+    branch's history. Seen from the branch's merge base, main then "changed" that file, although it holds
+    nothing but an earlier (or the same) version of the branch's own. Such a path is no conflict.
+    """
+    return set(p for p in paths if p in entries and entries[p][1] in versions.get(p, ()))
 
 
 def commit_paths(root, paths, message, timeout):
@@ -147,6 +193,105 @@ def push_to_inbox(root, gitdir, runtime, timeout, dry_run):
     return 0
 
 
+def carry_onto_upstream(root, gitdir, runtime, timeout):
+    """After `pull --rebase` failed in a cloud clone: put this clone's own changes in one commit on top of
+    the upstream branch instead. Returns (True, what was done) or (False, why not; nothing changed).
+
+    Why: a developer machine's sync copies a branch's memory files onto main as new commits outside the
+    branch's history. Replaying the branch's commits one by one onto such a main conflicts as soon as a file
+    was written twice, although main only holds an earlier version of the clone's own. Here the clone's
+    latest version of each file it changed is taken whenever main's version is one the clone itself wrote.
+    When main changed a memory file itself, main's version stays and the clone's is saved next to it as
+    <stem>.from-<branch>.md (as a developer apply would do); MEMORY.md is union-merged. A conflict outside
+    memory/ leaves everything as it was (the local copy is used, as before).
+    """
+    rc, up, _ = git(root, ["rev-parse", "--verify", "-q", "@{u}"], timeout)
+    up = up.strip()
+    rc_b, base, _ = git(root, ["merge-base", "HEAD", up], timeout) if up else (1, "", "")
+    base = base.strip()
+    if not up or rc_b != 0 or not base:
+        return False, "no history shared with the upstream branch"
+    rc, dirty, _ = git(root, ["status", "--porcelain", "--untracked-files=no"], timeout)
+    if rc != 0 or dirty.strip():
+        return False, "the clone has uncommitted changes"
+    mine = changes(root, base, "HEAD", timeout)
+    theirs = changes(root, base, up, timeout)
+    if mine is None or theirs is None:
+        return False, "git diff failed"
+    if not mine:
+        return False, "no local changes to carry"
+    versions = path_versions(root, base, "HEAD", timeout)
+    head = tree_entries(root, "HEAD", timeout)
+    upstream = tree_entries(root, up, timeout)
+    main_changed = set(p for _, p in theirs)
+    main_changed -= own_copies(main_changed, versions, upstream)
+    branch = branch_for(runtime, gitdir)
+    outside = [p for _, p in mine if p in main_changed and not is_memory_path(p)]
+    if outside:
+        return False, "the upstream branch also changed %s" % ", ".join(sorted(outside))
+    entries, removals, sides, merged = {}, [], [], []
+    tmp = current().mkdtemp("agent-mirror-carry-")
+    try:
+        for st, p in mine:
+            if p not in main_changed:
+                if st == "D":
+                    removals.append(p)
+                else:
+                    entries[p] = head[p]
+                continue
+            if st == "D" or p not in head:
+                continue  # main changed what this clone deleted: main's version stays
+            if os.path.basename(p) == "MEMORY.md":
+                texts = [(show_bytes(root, rev, p) or b"").decode("utf-8", "replace") for rev in (base, up, "HEAD")]
+                probe = os.path.join(tmp, "MEMORY.md")
+                write_bytes(probe, union_merge(*texts).encode("utf-8"))
+                rc, blob, _ = git(root, ["hash-object", "-w", "--no-filters", probe], timeout)
+                if rc != 0 or not blob.strip():
+                    return False, "git hash-object failed"
+                entries[p] = (head[p][0], blob.strip())
+                merged.append(p)
+            else:
+                side = side_path(p, branch).replace(os.sep, "/")
+                entries[side] = head[p]
+                sides.append((p, side))
+        index = os.path.join(tmp, "index")
+        env = {"GIT_INDEX_FILE": index}
+        steps = [["read-tree", up]]
+        if entries:
+            add = ["update-index", "--add"]
+            for p, (mode, blob) in sorted(entries.items()):
+                add += ["--cacheinfo", "%s,%s,%s" % (mode, blob, p)]
+            steps.append(add)
+        if removals:
+            steps.append(["update-index", "--force-remove", "--"] + removals)
+        for step in steps:
+            rc, _, stderr = run(["git", "-C", root] + step, timeout=timeout, extra_env=env)
+            if rc != 0:
+                return False, "git %s failed (%s)" % (step[0], short(stderr or "no output"))
+        rc, tree, stderr = run(["git", "-C", root, "write-tree"], timeout=timeout, extra_env=env)
+        if rc != 0 or not tree.strip():
+            return False, "git write-tree failed (%s)" % short(stderr or "no output")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    rc, name, _ = git(root, ["rev-parse", "--abbrev-ref", "@{u}"], timeout)
+    name = name.strip() or up[:12]
+    rc, count, _ = git(root, ["rev-list", "--count", "%s..HEAD" % up], timeout)
+    message = "memory: carry %s local commit(s) from %s onto %s" % (count.strip() or "the", runtime, name)
+    argv = ident(root, timeout) + ["commit-tree", tree.strip(), "-p", up, "-m", message]
+    rc, commit, stderr = git(root, argv, timeout)
+    if rc != 0 or not commit.strip():
+        return False, "git commit-tree failed (%s)" % short(stderr or "no output")
+    rc, _, stderr = git(root, ["reset", "--quiet", "--keep", commit.strip()], timeout)
+    if rc != 0:
+        return False, "git reset --keep failed (%s)" % short(stderr or "no output")
+    said = "carried this clone's changes onto %s in one commit (%d file(s))" % (name, len(mine))
+    if merged:
+        said += "; union-merged %s" % ", ".join(merged)
+    for p, side in sides:
+        warn("%s changed on both sides; kept %s's version and saved this clone's as %s" % (p, name, side))
+    return True, said
+
+
 # the developer side ---------------------------------------------------------------------------------
 
 
@@ -213,6 +358,7 @@ class BranchReport:
         self.side_files = []  # [(path, side path)]
         self.kept_deletions = []
         self.blocked = []  # [(path, [pattern names])]
+        self.cleared_sides = []  # side files the branch's newer version, now on main, replaced
 
     def handled(self):
         return self.base is not None and not self.held and not self.blocked and not self.kept_deletions
@@ -283,6 +429,10 @@ def apply_memory(root, remote, rep, timeout, dry_run):
     ref = "refs/remotes/%s/%s" % (remote, rep.name)
     rc, changed, _ = git(root, ["diff", "--name-only", "-z", rep.base, "HEAD"], timeout)
     main_changed = set(p for p in changed.split("\0") if p) if rc == 0 else set()
+    # main holding a version the branch itself wrote is an earlier apply of this branch, not a change of main's
+    versions = path_versions(root, rep.base, ref, timeout)
+    head = tree_entries(root, "HEAD", timeout)
+    main_changed -= own_copies(main_changed, versions, head)
     contents = {}
     for st, p in rep.memory:
         if st == "D":
@@ -302,6 +452,12 @@ def apply_memory(root, remote, rep, timeout, dry_run):
     if rep.blocked:
         return []
     touched = []
+    # side files this branch left earlier that hold one of its own versions (a later version replaces them)
+    stale_sides = {}
+    for st, p in rep.memory:
+        side = side_path(p, rep.name).replace(os.sep, "/")
+        if st != "D" and side in head and head[side][1] in versions.get(p, ()):
+            stale_sides[p] = side
     for st, p in rep.memory:
         dest = os.path.join(root, *p.split("/"))
         ours = read_bytes(dest)
@@ -315,9 +471,17 @@ def apply_memory(root, remote, rep, timeout, dry_run):
                     os.remove(dest)
             continue
         theirs = contents[p]
+        if ours == theirs or p not in main_changed:
+            # the branch's version is on main now: a side file this branch left for p earlier is superseded
+            side = stale_sides.get(p)
+            if side:
+                rep.cleared_sides.append(side)
+                touched.append(side)
+                if not dry_run:
+                    os.remove(os.path.join(root, *side.split("/")))
         if ours == theirs:
             continue
-        if ours is None and p not in main_changed:
+        if p not in main_changed:
             result = theirs
         elif os.path.basename(p) == "MEMORY.md":
             base = (show_bytes(root, rep.base, p) or b"").decode("utf-8", "replace")
@@ -325,8 +489,6 @@ def apply_memory(root, remote, rep, timeout, dry_run):
             result = merged.encode("utf-8")
             if result == ours:
                 continue
-        elif p not in main_changed:
-            result = theirs
         else:
             side = side_path(p, rep.name)
             side_dest = os.path.join(root, *side.split("/"))
@@ -366,6 +528,11 @@ def report(rep):
             )
     if rep.applied:
         out("%s: applied %d memory file(s): %s" % (rep.name, len(rep.applied), ", ".join(rep.applied)))
+    if rep.cleared_sides:
+        out(
+            "%s: removed %d side file(s) the branch's version on main replaces: %s"
+            % (rep.name, len(rep.cleared_sides), ", ".join(rep.cleared_sides))
+        )
     for p, side in rep.side_files:
         warn(
             "%s: %s changed on both sides; kept main's version and saved the branch's as %s (not in the index)"
